@@ -66,6 +66,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private long recStart;
     private boolean askedPermissions, askedShizuku, coreBound;
     private OrientationEventListener orientation;
+    private EffectModes fx;
 
     private Shizuku.UserServiceArgs coreArgs;
     private final ServiceConnection coreConn = new ServiceConnection() {
@@ -119,6 +120,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         gallery.setClipToOutline(true);
 
         cam = new Cam(this, this);
+        fx = new EffectModes(this, cam);
         preview.getHolder().addCallback(this);
 
         torch.setOnClickListener(v -> cam.setTorch(!cam.torch));
@@ -304,12 +306,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     }
 
     private void setMode(boolean video) {
-        if (cam.recording || cam.video == video) return;
+        setMode(video, 0, false, 0);
+    }
+
+    /** EffectModes passes TIMELAPSE (speed), TILT-SHIFT or LONG EXPOSURE (LongExposure mode). */
+    void setMode(boolean video, int timelapse, boolean tilt, int longExp) {
+        if (cam.recording || cam.video == video && cam.timelapse == timelapse && cam.tilt == tilt && cam.longExp == longExp) return;
         zoom = 1f;
         ev = 0;
         cam.setZoom(1f);
         cam.setEv(0);
-        cam.setVideo(video);
+        cam.setEffects(video, timelapse, tilt, longExp);
     }
 
     private void cycleFormat() {
@@ -427,9 +434,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
                 : rec ? R.drawable.shutter_stop : R.drawable.shutter_video);
         zoom = cam.zoom;
         refreshZoom(cam.lens);
+        fx.refresh();
     }
 
-    private void styleMode(TextView t, boolean selected) {
+    static void styleMode(TextView t, boolean selected) {
         t.setTextColor(selected ? ACCENT : 0xFFFFFFFF);
         t.setBackgroundResource(selected ? R.drawable.mode_selected : 0);
     }

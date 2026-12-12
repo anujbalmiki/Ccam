@@ -96,6 +96,7 @@ public class CameraCore extends ICameraCore.Stub {
             StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             b.putIntArray("previewSizes", flatten(map.getOutputSizes(SurfaceHolder.class)));
             b.putIntArray("jpegSizes", flatten(map.getOutputSizes(ImageFormat.JPEG)));
+            b.putIntArray("yuvSizes", flatten(map.getOutputSizes(ImageFormat.YUV_420_888))); // long exposure
             return b;
         } catch (Exception e) {
             return null; // hidden from this process, or no such camera

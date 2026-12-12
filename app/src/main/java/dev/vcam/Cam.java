@@ -64,6 +64,12 @@ final class Cam {
     volatile boolean recording, extraLenses;
     volatile int deviceDeg;
     private volatile Bundle info;
+    // Effects (EffectModes): timelapse speed in video (0 = normal), tilt-shift or long exposure in photo.
+    volatile int timelapse, longExp; // longExp: 0 = off, LongExposure.AVERAGE or LIGHTEN
+    volatile boolean tilt;
+    volatile float tiltPos = 0.5f; // tilt-shift band centre, fraction of the preview height (TiltBand)
+    private LongExposure lx; // replaces the JPEG reader while long exposure is on
+    private boolean exposing;
 
     private final Context ctx;
     private final ContentResolver cr;
@@ -199,12 +205,23 @@ final class Cam {
     // ---- settings --------------------------------------------------------------------
 
     void setVideo(boolean v) {
+        setEffects(v, 0, false, 0);
+    }
+
+    /** Mode and effect in one step; rebuilds the session only when its outputs change. */
+    void setEffects(boolean v, int timelapse, boolean tilt, int longExp) {
         post(() -> {
-            if (recording || video == v) return;
+            if (recording || exposing) return;
+            boolean rebuild = video != v || !v && (this.longExp != 0) != (longExp != 0);
+            if (video != v) {
+                torch = false;
+                region = null;
+            }
             video = v;
-            torch = false;
-            region = null;
-            configure();
+            this.timelapse = timelapse;
+            this.tilt = tilt;
+            this.longExp = longExp;
+            if (rebuild) configure();
             changed();
         });
     }
@@ -314,7 +331,8 @@ final class Cam {
 
     void shutter() {
         post(() -> {
-            if (!video) takePhoto();
+            if (!video && lx != null) longExposure();
+            else if (!video) takePhoto();
             else if (recording) stopRecording();
             else startRecording();
         });
@@ -401,6 +419,11 @@ final class Cam {
             jpeg.close();
             jpeg = null;
         }
+        if (lx != null) {
+            lx.close();
+            lx = null;
+        }
+        exposing = false;
         if (recorderSurface != null) {
             recorderSurface.release();
             recorderSurface = null;
@@ -434,6 +457,9 @@ final class Cam {
                 newRecorder(false, null, dummy).release();
                 dummy.delete();
                 outs = new Surface[]{preview, recorderSurface};
+            } else if (longExp != 0) {
+                lx = new LongExposure(LongExposure.pickSize(info.getIntArray("yuvSizes")));
+                outs = new Surface[]{preview, lx.surface()};
             } else {
                 Size js = pickJpegSize();
                 jpeg = ImageReader.newInstance(js.getWidth(), js.getHeight(), ImageFormat.JPEG, 2);
@@ -489,7 +515,7 @@ final class Cam {
     private void repeat() {
         if (!sessionReady) return;
         try {
-            String err = core.repeat(params(), recording ? new int[]{0, 1} : new int[]{0});
+            String err = core.repeat(params(), recording || exposing ? new int[]{0, 1} : new int[]{0});
             if (err != null) msg("Preview failed: " + err);
         } catch (Exception e) {
             msg("Preview failed: " + e.getMessage());
@@ -541,6 +567,7 @@ final class Cam {
 
     private MediaRecorder newRecorder(boolean withAudio, FileDescriptor fd, File file) throws Exception {
         MediaRecorder r = new MediaRecorder(ctx);
+        if (timelapse > 0) withAudio = false; // time-lapse clips are silent
         try {
             if (withAudio) r.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
             r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
@@ -549,7 +576,9 @@ final class Cam {
             else r.setOutputFile(file);
             Size vs = videoSize();
             r.setVideoSize(vs.getWidth(), vs.getHeight());
-            r.setVideoFrameRate(fps);
+            r.setVideoFrameRate(timelapse > 0 ? 30 : fps);
+            // Keeps one camera frame every timelapse/30 s; the encoder drops the rest and plays them back at 30.
+            if (timelapse > 0) r.setCaptureRate(30.0 / timelapse);
             r.setVideoEncodingBitRate(bitrate());
             r.setVideoEncoder(MediaRecorder.VideoEncoder.HEVC);
             if (withAudio) {
@@ -658,11 +687,29 @@ final class Cam {
     }
 
     private void savePhoto(ImageReader reader) {
-        Uri uri = null;
+        byte[] bytes;
         try (Image img = reader.acquireNextImage()) {
             ByteBuffer buf = img.getPlanes()[0].getBuffer();
-            byte[] bytes = new byte[buf.remaining()];
+            bytes = new byte[buf.remaining()];
             buf.get(bytes);
+        } catch (Exception e) {
+            msg("Photo not saved: " + e.getMessage());
+            return;
+        }
+        // shortcut: the effect runs on the camera thread (about a second at 12.5 MP); move it to a worker if the UI stalls.
+        if (tilt) {
+            try {
+                bytes = TiltShift.apply(bytes, tiltPos, deviceDeg);
+            } catch (Exception | OutOfMemoryError e) {
+                msg("Tilt-shift failed, saved the plain photo");
+            }
+        }
+        saveJpeg(bytes);
+    }
+
+    private void saveJpeg(byte[] bytes) {
+        Uri uri = null;
+        try {
             uri = insertPending("IMG_" + stamp() + ".jpg", "image/jpeg",
                     MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));
             try (OutputStream os = cr.openOutputStream(uri)) {
@@ -675,5 +722,24 @@ final class Cam {
             if (uri != null) cr.delete(uri, null, null);
             msg("Photo not saved: " + e.getMessage());
         }
+    }
+
+    /** Merges LongExposure.MILLIS of frames from the YUV reader, then saves the JPEG. */
+    private void longExposure() {
+        if (!sessionReady || exposing) return;
+        LongExposure l = lx;
+        int rot = rotation();
+        l.start(longExp == LongExposure.LIGHTEN);
+        exposing = true;
+        repeat(); // now also feeds the YUV reader
+        msg("Hold still");
+        bg.postDelayed(() -> {
+            if (lx != l) return; // session was rebuilt meanwhile
+            exposing = false;
+            repeat();
+            byte[] jpg = l.finish(rot);
+            if (jpg != null) saveJpeg(jpg);
+            else msg("No frames captured");
+        }, LongExposure.MILLIS);
     }
 }
