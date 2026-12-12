@@ -56,9 +56,12 @@ final class Cam {
         void onSaved(Uri uri, String mime);
         void onMessage(String text);
         void onSettingsChanged();
+        void onHint(String text); // null hides it
     }
 
     static final int ULTRA = 0, MAIN = 1, TELE = 2;
+    // Capture modes; entering one clears the others' state. PRO is an overlay on PHOTO or VIDEO.
+    static final int PHOTO = 0, VIDEO = 1, NIGHT = 2;
     static final float[] LENS_FACTOR = {0.5f, 1f, 3f};
     // shortcut: hidden camera ids on the edge 60 pro (2 = ultrawide, 3 = telephoto, 4 = all back lenses as one
     // camera that hands off by zoom, 30 fps only); probe them per device before reuse.
@@ -68,7 +71,9 @@ final class Cam {
     private static final long SWAP_DELAY_MS = 1000;
 
     // Settings: written on the camera thread, read anywhere. zoom is relative to the main lens.
-    volatile boolean video = true, front, uhd = true, stab = true, torch, audio, pip;
+    volatile int mode = VIDEO;
+    volatile boolean video = true; // the mode records video
+    volatile boolean front, uhd = true, stab = true, torch, audio, pip, ultraRes;
     volatile int fps = 60, ev;
     volatile float zoom = 1f;
     private volatile float zoomTarget = 1f;
@@ -76,6 +81,8 @@ final class Cam {
     volatile boolean recording, extraLenses;
     volatile int deviceDeg;
     private volatile Bundle info; // slot 0's camera
+    final Pro pro = new Pro();
+    final NightCapture nightCap; // null if the main camera has no night extension
 
     private final Context ctx;
     private final ContentResolver cr;
@@ -131,6 +138,7 @@ final class Cam {
         }
         backId = b;
         frontId = f;
+        nightCap = NightCapture.create(ctx, backId, this);
     }
 
     // ---- lifecycle -------------------------------------------------------------------
@@ -225,14 +233,22 @@ final class Cam {
 
     // ---- settings --------------------------------------------------------------------
 
-    void setVideo(boolean v) {
+    /** Enter a capture mode; clears the state of the others. Not while recording. */
+    void setMode(int m) {
         post(() -> {
-            if (recording || video == v) return;
-            video = v;
-            if (!v) pip = false;
+            if (recording || mode == m || (m == NIGHT && nightCap == null)) return;
+            mode = m;
+            video = m == VIDEO;
+            if (!video) pip = false;
+            if (m == NIGHT) {
+                front = false;
+                pro.on = false;
+            }
+            if (m != PHOTO) ultraRes = false;
             torch = false;
             zoom = 1f;
             focus = null;
+            pro.reset();
             reopen();
             changed();
         });
@@ -241,7 +257,9 @@ final class Cam {
     /** Front/back. Works while recording: the clip shows a short freeze while cameras change. */
     void switchCamera() {
         post(() -> {
+            if (mode == NIGHT) return;
             front = !front;
+            pro.reset();
             zoom = 1f;
             torch = false;
             focus = null;
@@ -265,6 +283,7 @@ final class Cam {
             if (recording) return;
             this.uhd = uhd;
             this.fps = fps;
+            pro.reset();
             reopen();
             changed();
         });
@@ -288,12 +307,31 @@ final class Cam {
         });
     }
 
+    void setUltraRes(boolean on) {
+        post(() -> {
+            if (mode != PHOTO || ultraRes == on) return;
+            ultraRes = on;
+            configure();
+            changed();
+        });
+    }
+
+    /** PRO values changed in {@link #pro}. */
+    void updatePro() {
+        post(this::repeat);
+    }
+
+    Bundle info() {
+        return info;
+    }
+
     /** Coalesced: pinch and pill animations send many values; only the latest reaches the camera. */
     void setZoom(float z) {
         zoomTarget = z;
         if (zoomQueued.getAndSet(true)) return;
         post(() -> {
             zoomQueued.set(false);
+            if (mode == NIGHT) return; // shortcut: the night extension runs at 1x
             float[] r = zoomRange();
             zoom = Math.max(r[0], Math.min(r[1], zoomTarget));
             if (opened && !Arrays.equals(plan().ids, ids)) { // another lens pair or lens: short freeze
@@ -361,7 +399,11 @@ final class Cam {
         main.post(ui::onSettingsChanged);
     }
 
-    private void msg(String text) {
+    void hint(String text) {
+        main.post(() -> ui.onHint(text));
+    }
+
+    void msg(String text) {
         main.post(() -> ui.onMessage(text));
     }
 
@@ -428,6 +470,20 @@ final class Cam {
     }
 
     private void open() {
+        if (nightCap != null) nightCap.close();
+        if (mode == NIGHT) { // the extension needs camera 0 in VCam's own process: core closes it first
+            closeCamera();
+            info = info(backId);
+            sensorDeg = info.getInt("sensorDeg");
+            Size ps = nightCap.previewSize;
+            main.post(() -> ui.onPreviewSize(ps));
+            gl.setSources(new boolean[]{false}, -1);
+            gl.setVisible(0, false);
+            nightCap.start(gl.input(0, ps.getWidth(), ps.getHeight()), bg);
+            opened = true;
+            changed();
+            return;
+        }
         Plan p = plan();
         for (String id : p.ids) {
             if (info(id) == null) {
@@ -479,6 +535,7 @@ final class Cam {
         }
         ids = new String[0];
         closeJpeg();
+        if (nightCap != null) nightCap.close();
     }
 
     private void closeJpeg() {
@@ -518,7 +575,9 @@ final class Cam {
             } else {
                 outs = new Surface[]{in};
             }
-            String err = core.configure(s, outs, params(s));
+            Bundle p = params(s);
+            if (!video && s == 0 && ultraMaxRes()) p.putIntArray("maxResOutputs", new int[]{1});
+            String err = core.configure(s, outs, p);
             if (err != null) return err;
         } catch (Exception e) {
             return e.getMessage();
@@ -647,6 +706,7 @@ final class Cam {
         float[] r = range(ids[s]);
         p.putFloat("zoom", Math.max(r[0], Math.min(r[1], zoom / factor[s])));
         if (focus != null) p.putIntArray("region", focusRegion(i, isFront[s]));
+        if (s == fitSlot(true)) pro.apply(p); // manual values belong to the lens on screen
         return p;
     }
 
@@ -708,6 +768,8 @@ final class Cam {
 
     /** Largest 4:3 JPEG up to 4096 wide: the binned 12.5 MP mode on the main sensor, like the stock app. */
     private Size pickJpegSize() {
+        Size u = ultraRes && !video ? UltraRes.size(info) : null;
+        if (u != null) return u;
         int[] s = info.getIntArray("jpegSizes");
         Size best = null;
         for (int k = 0; k + 1 < s.length; k += 2) {
@@ -838,13 +900,30 @@ final class Cam {
         recPfd = null;
     }
 
+    /** Max-res JPEG stream configured: its captures run in SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION. */
+    private boolean ultraMaxRes() {
+        return ultraRes && mode == PHOTO && UltraRes.size(info) != null && UltraRes.needsMaxRes(info);
+    }
+
     private void takePhoto() {
+        if (mode == NIGHT) {
+            if (opened) nightCap.capture(rotation());
+            return;
+        }
         if (!opened || jpeg == null) return;
         Bundle p = params(0);
         p.putInt("template", CameraDevice.TEMPLATE_STILL_CAPTURE);
         p.putInt("jpegOrientation", rotation());
+        boolean maxRes = ultraMaxRes();
+        if (maxRes) {
+            // Max-res requests may only target max-res streams, and regions/zoom use another
+            // coordinate space. shortcut: 50M shots ignore zoom and tap-to-focus regions.
+            p.putBoolean("maxRes", true);
+            p.remove("region");
+            p.putFloat("zoom", 1f);
+        }
         try {
-            String err = core.capture(0, p, new int[]{0, 1});
+            String err = core.capture(0, p, maxRes ? new int[]{1} : new int[]{0, 1});
             if (err != null) msg("Photo failed: " + err);
         } catch (Exception e) {
             msg("Photo failed: " + e.getMessage());
@@ -852,16 +931,26 @@ final class Cam {
     }
 
     private void savePhoto(ImageReader reader) {
-        Uri uri = null;
         try (Image img = reader.acquireNextImage()) {
             ByteBuffer buf = img.getPlanes()[0].getBuffer();
             byte[] bytes = new byte[buf.remaining()];
             buf.get(bytes);
+            saveJpeg(bytes, -1);
+        } catch (Exception e) {
+            msg("Photo not saved: " + e.getMessage());
+        }
+    }
+
+    /** exifDeg: rotation to write into EXIF after saving, or -1 when the JPEG is already right. */
+    void saveJpeg(byte[] bytes, int exifDeg) {
+        Uri uri = null;
+        try {
             uri = insertPending("IMG_" + stamp() + ".jpg", "image/jpeg",
                     MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));
             try (OutputStream os = cr.openOutputStream(uri)) {
                 os.write(bytes);
             }
+            if (exifDeg >= 0) NightCapture.setExifRotation(cr, uri, exifDeg);
             publish(uri);
             Uri saved = uri;
             main.post(() -> ui.onSaved(saved, "image/jpeg"));
