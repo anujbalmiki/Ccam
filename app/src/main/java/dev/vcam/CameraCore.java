@@ -10,6 +10,7 @@ import android.hardware.camera2.CameraCaptureSession;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
+import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.OutputConfiguration;
@@ -96,6 +97,24 @@ public class CameraCore extends ICameraCore.Stub {
             StreamConfigurationMap map = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP);
             b.putIntArray("previewSizes", flatten(map.getOutputSizes(SurfaceHolder.class)));
             b.putIntArray("jpegSizes", flatten(map.getOutputSizes(ImageFormat.JPEG)));
+            // PRO mode ranges, only when the HAL honours manual values.
+            int[] caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES);
+            Range<Integer> iso = c.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE);
+            Range<Long> exp = c.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE);
+            if (contains(caps, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) && iso != null && exp != null) {
+                b.putIntArray("isoRange", new int[]{iso.getLower(), iso.getUpper()});
+                b.putLongArray("exposureRange", new long[]{exp.getLower(), exp.getUpper()});
+                Float mf = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+                b.putFloat("minFocus", mf == null ? 0 : mf); // diopters; 0 = fixed focus
+            }
+            b.putBoolean("kelvin", contains(caps, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING));
+            b.putIntArray("awbModes", c.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES));
+            // ULTRA-RES: JPEG sizes that need SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION.
+            StreamConfigurationMap maxMap = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION);
+            if (maxMap != null && contains(caps, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_ULTRA_HIGH_RESOLUTION_SENSOR)) {
+                Size[] s = maxMap.getOutputSizes(ImageFormat.JPEG);
+                if (s != null) b.putIntArray("jpegSizesMaxRes", flatten(s));
+            }
             return b;
         } catch (Exception e) {
             return null; // hidden from this process, or no such camera
@@ -115,6 +134,8 @@ public class CameraCore extends ICameraCore.Stub {
         try {
             List<OutputConfiguration> configs = new ArrayList<>();
             for (Surface s : outs) configs.add(new OutputConfiguration(s));
+            int[] maxRes = params.getIntArray("maxResOutputs"); // ULTRA-RES JPEG reader
+            if (maxRes != null) for (int k : maxRes) configs.get(k).addSensorPixelModeUsed(CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION);
             CountDownLatch ready = new CountDownLatch(1);
             CameraCaptureSession[] result = new CameraCaptureSession[1];
             SessionConfiguration sc = new SessionConfiguration(SessionConfiguration.SESSION_REGULAR, configs,
@@ -263,10 +284,34 @@ public class CameraCore extends ICameraCore.Stub {
             b.set(CaptureRequest.JPEG_ORIENTATION, p.getInt("jpegOrientation"));
             b.set(CaptureRequest.JPEG_QUALITY, (byte) 95);
         }
+        if (p.getBoolean("maxRes")) b.set(CaptureRequest.SENSOR_PIXEL_MODE, CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION);
+        // PRO mode. Absent key = auto.
+        int iso = p.getInt("iso");
+        long exposure = p.getLong("exposureNs");
+        if (iso > 0 || exposure > 0) {
+            // shortcut: AE off needs both values, so a missing one gets a fixed default; upgrade to
+            // CONTROL_AE_PRIORITY_MODE (API 36) if the HAL ever lists it.
+            b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF);
+            b.set(CaptureRequest.SENSOR_SENSITIVITY, iso > 0 ? iso : 400);
+            b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, exposure > 0 ? exposure : fps > 0 ? 1_000_000_000L / fps : 20_000_000L);
+            if (fps > 0) b.set(CaptureRequest.SENSOR_FRAME_DURATION, 1_000_000_000L / fps); // AE off ignores the fps range
+        }
+        if (p.containsKey("kelvin")) {
+            b.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF);
+            b.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX);
+            b.set(CaptureRequest.COLOR_CORRECTION_GAINS, Pro.kelvinGains(p.getInt("kelvin")));
+        } else if (p.containsKey("awb")) {
+            b.set(CaptureRequest.CONTROL_AWB_MODE, p.getInt("awb"));
+        }
+        if (p.containsKey("focusDist")) {
+            b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
+            b.set(CaptureRequest.LENS_FOCUS_DISTANCE, p.getFloat("focusDist"));
+        }
         return b;
     }
 
     private static boolean contains(int[] values, int v) {
+        if (values == null) return false;
         for (int x : values) if (x == v) return true;
         return false;
     }

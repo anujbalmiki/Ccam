@@ -53,7 +53,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private SurfaceView preview;
     private Overlay overlay;
     private ImageView torch, stab, grid, shutter, gallery, switchCam;
-    private TextView format, recTime, modeVideo, modePhoto;
+    private TextView format, recTime, modeVideo, modePhoto, modePro, modeNight, ultra, hint;
+    private View zoomBar;
+    private ProPanel proPanel;
     private TextView[] pills;
     private View modes;
     private View[] rotating;
@@ -111,6 +113,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         modes = findViewById(R.id.modes);
         modeVideo = findViewById(R.id.modeVideo);
         modePhoto = findViewById(R.id.modePhoto);
+        modePro = findViewById(R.id.modePro);
+        modeNight = findViewById(R.id.modeNight);
+        ultra = findViewById(R.id.ultra);
+        hint = findViewById(R.id.hint);
+        zoomBar = findViewById(R.id.zoomBar);
         shutter = findViewById(R.id.shutter);
         gallery = findViewById(R.id.gallery);
         switchCam = findViewById(R.id.switchCam);
@@ -131,6 +138,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         format.setOnClickListener(v -> cycleFormat());
         modeVideo.setOnClickListener(v -> setMode(true));
         modePhoto.setOnClickListener(v -> setMode(false));
+        proPanel = new ProPanel(findViewById(R.id.proPanel), cam);
+        modePro.setOnClickListener(v -> togglePro());
+        modeNight.setOnClickListener(v -> {
+            if (cam.recording || cam.night) return;
+            zoom = 1f;
+            ev = 0;
+            cam.setEv(0);
+            cam.setNight(true);
+        });
+        if (cam.nightCap == null) modeNight.setVisibility(View.GONE);
+        ultra.setOnClickListener(v -> cam.setUltraRes(!cam.ultraRes));
         for (int i = 0; i < pills.length; i++) {
             int k = i;
             pills[i].setOnClickListener(v -> tapPill(k));
@@ -295,6 +313,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         refresh();
     }
 
+    @Override
+    public void onHint(String text) {
+        hint.setText(text);
+        hint.setVisibility(text == null ? View.GONE : View.VISIBLE);
+    }
+
     // ---- UI actions ------------------------------------------------------------------
 
     private void pressShutter() {
@@ -304,12 +328,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     }
 
     private void setMode(boolean video) {
-        if (cam.recording || cam.video == video) return;
+        if (cam.recording || (cam.video == video && !cam.night)) return;
+        cam.setNight(false);
         zoom = 1f;
         ev = 0;
         cam.setZoom(1f);
         cam.setEv(0);
         cam.setVideo(video);
+    }
+
+    /** PRO adds manual controls on top of VIDEO or PHOTO; from NIGHT it goes back to PHOTO with them. */
+    private void togglePro() {
+        if (cam.recording) return;
+        cam.pro.on = cam.night || !cam.pro.on;
+        cam.setNight(false);
+        cam.updatePro();
+        refresh();
     }
 
     private void cycleFormat() {
@@ -419,10 +453,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         format.setText((cam.uhd ? "4K" : "FHD") + "\n" + cam.fps);
         // Settings that rebuild the session are locked while recording.
         for (View v : new View[]{stab, format}) v.setAlpha(rec ? 0.35f : 1f);
-        styleMode(modeVideo, video);
-        styleMode(modePhoto, !video);
+        boolean night = cam.night;
+        styleMode(modeVideo, video && !night);
+        styleMode(modePhoto, !video && !night);
+        styleMode(modePro, cam.pro.on && !night);
+        styleMode(modeNight, night);
+        Bundle info = cam.info();
+        ultra.setVisibility(!video && !night && info != null && UltraRes.size(info) != null ? View.VISIBLE : View.GONE);
+        ultra.setTextColor(cam.ultraRes ? ACCENT : 0xFFFFFFFF);
+        zoomBar.setVisibility(night ? View.INVISIBLE : View.VISIBLE);
+        proPanel.sync();
         modes.setVisibility(rec ? View.INVISIBLE : View.VISIBLE);
-        switchCam.setVisibility(rec ? View.INVISIBLE : View.VISIBLE);
+        switchCam.setVisibility(rec || night ? View.INVISIBLE : View.VISIBLE);
         shutter.setImageResource(!video ? R.drawable.shutter_photo
                 : rec ? R.drawable.shutter_stop : R.drawable.shutter_video);
         zoom = cam.zoom;
