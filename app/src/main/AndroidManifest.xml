@@ -19,6 +19,11 @@
             </intent-filter>
         </activity>
 
+        <!-- Portrait: ask Play services to fetch the subject segmentation model ahead of first use. -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="subject_segment" />
+
         <!-- Lets Shizuku hand VCam its binder; needed for the extra lenses. -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

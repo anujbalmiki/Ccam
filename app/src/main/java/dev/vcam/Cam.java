@@ -63,6 +63,8 @@ final class Cam {
     private final java.util.concurrent.atomic.AtomicBoolean zoomQueued = new java.util.concurrent.atomic.AtomicBoolean();
     volatile boolean recording, extraLenses;
     volatile int deviceDeg;
+    volatile boolean portrait; // photo mode plus a background blur at save time, see Portrait
+    volatile float fNumber = 2.8f;
     private volatile Bundle info;
 
     private final Context ctx;
@@ -202,6 +204,7 @@ final class Cam {
         post(() -> {
             if (recording || video == v) return;
             video = v;
+            portrait = false;
             torch = false;
             region = null;
             configure();
@@ -215,10 +218,34 @@ final class Cam {
             front = !front;
             lens = MAIN;
             zoom = 1f;
+            if (portrait && !front) zoom = 2f;
             torch = false;
             region = null;
             closeCamera();
             open();
+            changed();
+        });
+    }
+
+    /** Portrait on or off (both land in photo mode); the back camera frames at 2x like the stock app. */
+    void setPortrait(boolean on) {
+        post(() -> {
+            if (recording || (portrait == on && !video)) return;
+            boolean rebuild = video;
+            portrait = on;
+            video = false;
+            torch = false;
+            region = null;
+            zoom = on && !front ? 2f : 1f;
+            if (on && lens != MAIN) {
+                lens = MAIN;
+                closeCamera();
+                open();
+            } else if (rebuild) {
+                configure();
+            } else {
+                repeat();
+            }
             changed();
         });
     }
@@ -671,9 +698,36 @@ final class Cam {
             publish(uri);
             Uri saved = uri;
             main.post(() -> ui.onSaved(saved, "image/jpeg"));
+            if (portrait) savePortrait(bytes);
         } catch (Exception e) {
             if (uri != null) cr.delete(uri, null, null);
             msg("Photo not saved: " + e.getMessage());
         }
+    }
+
+    /** Portrait mode: blur the background off the camera thread and save it next to the normal photo. */
+    private void savePortrait(byte[] jpeg) {
+        float f = fNumber;
+        Portrait.EXEC.execute(() -> {
+            Uri uri = null;
+            try {
+                byte[] out = Portrait.render(jpeg, f);
+                if (out == null) {
+                    msg("No subject found, kept the normal photo");
+                    return;
+                }
+                uri = insertPending("IMG_" + stamp() + "_PORTRAIT.jpg", "image/jpeg",
+                        MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));
+                try (OutputStream os = cr.openOutputStream(uri)) {
+                    os.write(out);
+                }
+                publish(uri);
+                Uri saved = uri;
+                main.post(() -> ui.onSaved(saved, "image/jpeg"));
+            } catch (Exception | OutOfMemoryError e) {
+                if (uri != null) cr.delete(uri, null, null);
+                msg("Portrait not saved: " + e.getMessage());
+            }
+        });
     }
 }

@@ -62,6 +62,35 @@
         android:orientation="vertical"
         android:paddingBottom="20dp">
 
+        <!-- Portrait blur strength, applied at save time. -->
+        <LinearLayout
+            android:id="@+id/fBar"
+            android:layout_width="280dp"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="16dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/fLabel"
+                android:layout_width="48dp"
+                android:layout_height="wrap_content"
+                android:text="f/2.8"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <SeekBar
+                android:id="@+id/fSlider"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:contentDescription="Background blur, f-number"
+                android:max="7"
+                android:progress="2" />
+        </LinearLayout>
+
         <LinearLayout
             android:id="@+id/zoomBar"
             android:layout_width="wrap_content"
@@ -85,6 +114,7 @@
 
             <TextView android:id="@+id/modeVideo" style="@style/Mode" android:text="VIDEO" />
             <TextView android:id="@+id/modePhoto" style="@style/Mode" android:text="PHOTO" />
+            <TextView android:id="@+id/modePortrait" style="@style/Mode" android:text="PORTRAIT" />
         </LinearLayout>
 
         <FrameLayout

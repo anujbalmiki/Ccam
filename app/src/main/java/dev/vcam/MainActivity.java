@@ -31,6 +31,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.ImageView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -54,6 +55,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private Overlay overlay;
     private ImageView torch, stab, grid, shutter, gallery, switchCam;
     private TextView format, recTime, modeVideo, modePhoto;
+    private TextView modePortrait, fLabel;
+    private View fBar;
     private TextView[] pills;
     private View modes;
     private View[] rotating;
@@ -111,6 +114,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         modes = findViewById(R.id.modes);
         modeVideo = findViewById(R.id.modeVideo);
         modePhoto = findViewById(R.id.modePhoto);
+        modePortrait = findViewById(R.id.modePortrait);
+        fBar = findViewById(R.id.fBar);
+        fLabel = findViewById(R.id.fLabel);
         shutter = findViewById(R.id.shutter);
         gallery = findViewById(R.id.gallery);
         switchCam = findViewById(R.id.switchCam);
@@ -130,7 +136,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         });
         format.setOnClickListener(v -> cycleFormat());
         modeVideo.setOnClickListener(v -> setMode(true));
-        modePhoto.setOnClickListener(v -> setMode(false));
+        modePhoto.setOnClickListener(v -> setPortrait(false));
+        modePortrait.setOnClickListener(v -> setPortrait(true));
+        ((SeekBar) findViewById(R.id.fSlider)).setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar s, int p, boolean user) {
+                cam.fNumber = Portrait.STOPS[p];
+                fLabel.setText("f/" + fmt(Portrait.STOPS[p]));
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar s) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar s) {
+            }
+        });
         for (int i = 0; i < pills.length; i++) {
             int k = i;
             pills[i].setOnClickListener(v -> tapPill(k));
@@ -312,6 +334,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         cam.setVideo(video);
     }
 
+    /** PHOTO and PORTRAIT buttons: both are photo mode, portrait adds the background blur. */
+    private void setPortrait(boolean on) {
+        if (cam.recording) return;
+        ev = 0;
+        cam.setEv(0);
+        cam.setPortrait(on);
+    }
+
     private void cycleFormat() {
         boolean uhd = cam.uhd;
         int fps = cam.fps;
@@ -420,7 +450,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         // Settings that rebuild the session are locked while recording.
         for (View v : new View[]{stab, format}) v.setAlpha(rec ? 0.35f : 1f);
         styleMode(modeVideo, video);
-        styleMode(modePhoto, !video);
+        styleMode(modePhoto, !video && !cam.portrait);
+        styleMode(modePortrait, cam.portrait);
+        fBar.setVisibility(cam.portrait ? View.VISIBLE : View.GONE);
         modes.setVisibility(rec ? View.INVISIBLE : View.VISIBLE);
         switchCam.setVisibility(rec ? View.INVISIBLE : View.VISIBLE);
         shutter.setImageResource(!video ? R.drawable.shutter_photo
