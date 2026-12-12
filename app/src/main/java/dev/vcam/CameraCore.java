@@ -33,7 +33,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Owns the CameraDevice and its session. One class, two homes:
+ * Owns up to two CameraDevices (slots) and their sessions. One class, two homes:
  * - {@link #local(Context)}: inside VCam, sees the cameras Android gives normal apps (main, selfie).
  * - no-arg constructor: Shizuku runs it as the shell user, which holds SYSTEM_CAMERA and can open
  *   the hidden ultrawide and telephoto.
@@ -47,10 +47,12 @@ public class CameraCore extends ICameraCore.Stub {
     private final HandlerThread thread = new HandlerThread("core");
     private final Handler h;
 
-    private volatile CameraDevice device;
-    private volatile String deviceId;
-    private volatile CameraCaptureSession session;
-    private Surface[] outputs;
+    private static final int SLOTS = 2;
+    // Written on the camera handler thread during open, read by the synchronized binder calls.
+    private final CameraDevice[] devices = new CameraDevice[SLOTS];
+    private final String[] ids = new String[SLOTS];
+    private final CameraCaptureSession[] sessions = new CameraCaptureSession[SLOTS];
+    private final Surface[][] outputs = new Surface[SLOTS][];
     private volatile ICameraCallback callback;
 
     /** Shizuku user service entry point: runs as shell. */
@@ -103,15 +105,92 @@ public class CameraCore extends ICameraCore.Stub {
     }
 
     @Override
-    public synchronized String open(String id, Surface[] outs, Bundle params, ICameraCallback cb) {
+    public synchronized String openDevices(String[] want, ICameraCallback cb) {
         callback = cb;
-        closeSession();
-        if (device == null || !id.equals(deviceId)) {
-            closeDevice();
-            String err = openDevice(id);
-            if (err != null) return err;
+        if (want.length > SLOTS) return "at most " + SLOTS + " cameras";
+        boolean allOpen = true;
+        for (String id : want) if (slotOf(id) < 0) allOpen = false;
+        if (allOpen) { // keep what is open (and streaming): drop extras, reorder into the wanted slots
+            CameraDevice[] d = new CameraDevice[SLOTS];
+            String[] n = new String[SLOTS];
+            CameraCaptureSession[] se = new CameraCaptureSession[SLOTS];
+            Surface[][] o = new Surface[SLOTS][];
+            for (int i = 0; i < want.length; i++) {
+                int k = slotOf(want[i]);
+                d[i] = devices[k];
+                n[i] = ids[k];
+                se[i] = sessions[k];
+                o[i] = outputs[k];
+                devices[k] = null;
+                ids[k] = null;
+                sessions[k] = null;
+            }
+            close();
+            System.arraycopy(d, 0, devices, 0, SLOTS);
+            System.arraycopy(n, 0, ids, 0, SLOTS);
+            System.arraycopy(se, 0, sessions, 0, SLOTS);
+            System.arraycopy(o, 0, outputs, 0, SLOTS);
+            return null;
         }
-        outputs = outs;
+        close();
+        // The MediaTek HAL refuses a second camera ("Too many users") once one streams, so open all
+        // of them back to back before any session is configured.
+        CountDownLatch opened = new CountDownLatch(want.length);
+        String[] errors = new String[want.length];
+        for (int i = 0; i < want.length; i++) {
+            int k = i;
+            try {
+                cm.openCamera(want[k], new CameraDevice.StateCallback() {
+                    @Override
+                    public void onOpened(CameraDevice d) {
+                        devices[k] = d;
+                        ids[k] = want[k];
+                        opened.countDown();
+                    }
+
+                    @Override
+                    public void onDisconnected(CameraDevice d) {
+                        lost(k, d, "Camera was taken by another app");
+                        errors[k] = "camera " + want[k] + " disconnected";
+                        opened.countDown();
+                    }
+
+                    @Override
+                    public void onError(CameraDevice d, int code) {
+                        lost(k, d, "Camera error " + code);
+                        errors[k] = "camera " + want[k] + " error " + code;
+                        opened.countDown();
+                    }
+                }, h);
+            } catch (Exception e) {
+                errors[k] = "can't open camera " + want[k] + ": " + e.getMessage();
+                opened.countDown();
+            }
+        }
+        try {
+            if (!opened.await(WAIT_S, TimeUnit.SECONDS)) errors[0] = "camera open timed out";
+        } catch (InterruptedException e) {
+            errors[0] = "interrupted";
+        }
+        for (int i = 0; i < want.length; i++) {
+            String err = errors[i] != null ? errors[i] : devices[i] == null ? "camera " + want[i] + " didn't open" : null;
+            if (err != null) {
+                close();
+                return err;
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public synchronized String configure(int slot, Surface[] outs, Bundle params) {
+        CameraDevice device = devices[slot];
+        if (device == null) return "no camera in slot " + slot;
+        if (sessions[slot] != null) {
+            sessions[slot].close();
+            sessions[slot] = null;
+        }
+        outputs[slot] = outs;
         try {
             List<OutputConfiguration> configs = new ArrayList<>();
             for (Surface s : outs) configs.add(new OutputConfiguration(s));
@@ -131,10 +210,10 @@ public class CameraCore extends ICameraCore.Stub {
                 }
             });
             // Session parameters (fps range above all) let the HAL pick the right sensor mode up front.
-            sc.setSessionParameters(request(params, new int[]{0}).build());
+            sc.setSessionParameters(request(slot, params, new int[]{0}).build());
             device.createCaptureSession(sc);
             if (!ready.await(WAIT_S, TimeUnit.SECONDS) || result[0] == null) return "session failed";
-            session = result[0];
+            sessions[slot] = result[0];
             return null;
         } catch (Exception e) {
             return "session error: " + e.getMessage();
@@ -142,11 +221,11 @@ public class CameraCore extends ICameraCore.Stub {
     }
 
     @Override
-    public synchronized String repeat(Bundle params, int[] targets) {
-        CameraCaptureSession s = session;
+    public synchronized String repeat(int slot, Bundle params, int[] targets) {
+        CameraCaptureSession s = sessions[slot];
         if (s == null) return "no session";
         try {
-            s.setRepeatingRequest(request(params, targets).build(), null, h);
+            s.setRepeatingRequest(request(slot, params, targets).build(), null, h);
             return null;
         } catch (Exception e) {
             return "request failed: " + e.getMessage();
@@ -154,11 +233,11 @@ public class CameraCore extends ICameraCore.Stub {
     }
 
     @Override
-    public synchronized String capture(Bundle params, int[] targets) {
-        CameraCaptureSession s = session;
+    public synchronized String capture(int slot, Bundle params, int[] targets) {
+        CameraCaptureSession s = sessions[slot];
         if (s == null) return "no session";
         try {
-            s.capture(request(params, targets).build(), null, h);
+            s.capture(request(slot, params, targets).build(), null, h);
             return null;
         } catch (Exception e) {
             return "capture failed: " + e.getMessage();
@@ -166,64 +245,30 @@ public class CameraCore extends ICameraCore.Stub {
     }
 
     @Override
-    public synchronized void closeSession() {
-        if (session != null) {
-            session.close();
-            session = null;
-        }
-        outputs = null;
-    }
-
-    @Override
     public synchronized void close() {
-        closeSession();
-        closeDevice();
-    }
-
-    private void closeDevice() {
-        if (device != null) {
-            device.close();
-            device = null;
-            deviceId = null;
+        for (int i = 0; i < SLOTS; i++) {
+            if (sessions[i] != null) sessions[i].close();
+            if (devices[i] != null) devices[i].close();
+            sessions[i] = null;
+            devices[i] = null;
+            ids[i] = null;
+            outputs[i] = null;
         }
     }
 
-    @SuppressWarnings("MissingPermission") // caller holds CAMERA (VCam) or is shell (SYSTEM_CAMERA)
-    private String openDevice(String id) {
-        CountDownLatch opened = new CountDownLatch(1);
-        String[] error = new String[1];
-        try {
-            cm.openCamera(id, new CameraDevice.StateCallback() {
-                @Override
-                public void onOpened(CameraDevice d) {
-                    device = d;
-                    deviceId = id;
-                    opened.countDown();
-                }
+    private int slotOf(String id) {
+        for (int i = 0; i < SLOTS; i++) if (id.equals(ids[i]) && devices[i] != null) return i;
+        return -1;
+    }
 
-                @Override
-                public void onDisconnected(CameraDevice d) {
-                    d.close();
-                    if (device == d) device = null;
-                    error[0] = "camera disconnected";
-                    opened.countDown();
-                    notifyError("Camera was taken by another app");
-                }
-
-                @Override
-                public void onError(CameraDevice d, int code) {
-                    d.close();
-                    if (device == d) device = null;
-                    error[0] = "camera error " + code;
-                    opened.countDown();
-                    notifyError("Camera error " + code);
-                }
-            }, h);
-            if (!opened.await(WAIT_S, TimeUnit.SECONDS)) return "camera open timed out";
-            return device != null ? null : error[0];
-        } catch (Exception e) {
-            return "can't open camera " + id + ": " + e.getMessage();
+    private void lost(int slot, CameraDevice d, String message) {
+        d.close();
+        if (devices[slot] == d) {
+            devices[slot] = null;
+            sessions[slot] = null;
+            ids[slot] = null;
         }
+        notifyError(message);
     }
 
     private void notifyError(String msg) {
@@ -235,9 +280,9 @@ public class CameraCore extends ICameraCore.Stub {
         }
     }
 
-    private CaptureRequest.Builder request(Bundle p, int[] targets) throws Exception {
-        CaptureRequest.Builder b = device.createCaptureRequest(p.getInt("template"));
-        for (int t : targets) b.addTarget(outputs[t]);
+    private CaptureRequest.Builder request(int slot, Bundle p, int[] targets) throws Exception {
+        CaptureRequest.Builder b = devices[slot].createCaptureRequest(p.getInt("template"));
+        for (int t : targets) b.addTarget(outputs[slot][t]);
         b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
         if (p.containsKey("af")) b.set(CaptureRequest.CONTROL_AF_MODE, p.getInt("af"));
         int fps = p.getInt("fps");

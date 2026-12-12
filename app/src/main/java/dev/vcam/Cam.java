@@ -10,7 +10,6 @@ import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
 import android.media.Image;
 import android.media.ImageReader;
-import android.media.MediaCodec;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Bundle;
@@ -22,22 +21,33 @@ import android.provider.MediaStore;
 import android.util.Size;
 import android.view.Surface;
 
-import java.io.File;
 import java.io.FileDescriptor;
 import java.io.OutputStream;
 import java.nio.ByteBuffer;
 import java.text.SimpleDateFormat;
+import java.util.Arrays;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * App-side engine: settings, recording, photos and storage. All camera-device work goes through
  * {@link ICameraCore}, either the in-process one or the Shizuku one (which adds the hidden lenses).
- * Everything here runs on one background thread; settings fields are read by the UI.
+ * Camera work runs on one background thread; settings fields are read by the UI.
  *
- * Video keeps one session with the preview and a persistent encoder surface, so starting a
- * recording never rebuilds the session: stabilization and exposure are already settled, which
- * avoids jitter at the start of clips. The frame rate is locked (min = max).
+ * Cameras stream into {@link Gl}, which draws the preview and, while recording, the encoder input.
+ * So starting a recording never touches the camera session (no warm-up jitter), and cameras can
+ * change mid-clip: the encoder keeps going and the clip only shows a short freeze. Up to two
+ * cameras run at once ("slots"): a lens pair for smooth zoom at 60 fps, or a camera plus a selfie
+ * inset. The frame rate is locked (min = max).
+ *
+ * Back camera plan:
+ * - 30 fps video and photos with Shizuku: camera 4, which hands off between lenses by zoom.
+ * - 60 fps video with Shizuku: two lenses at once, (main, tele) or (ultra, main); the GL stage
+ *   crossfades to the lens that fits the zoom. Camera 4 crashes the HAL at 60 fps.
+ * - Without Shizuku: the main lens only.
  */
 final class Cam {
     interface Listener {
@@ -54,16 +64,18 @@ final class Cam {
     // camera that hands off by zoom, 30 fps only); probe them per device before reuse.
     private static final String[] HIDDEN_IDS = {"2", null, "3"};
     private static final String COMBINED_ID = "4";
+    private static final Size FHD = new Size(1920, 1080), UHD = new Size(3840, 2160);
+    private static final long SWAP_DELAY_MS = 1000;
 
-    // Settings: written on the camera thread, read anywhere.
-    volatile boolean video = true, front, uhd = true, stab = true, torch, audio;
-    volatile int fps = 60, ev, lens = MAIN;
+    // Settings: written on the camera thread, read anywhere. zoom is relative to the main lens.
+    volatile boolean video = true, front, uhd = true, stab = true, torch, audio, pip;
+    volatile int fps = 60, ev;
     volatile float zoom = 1f;
     private volatile float zoomTarget = 1f;
-    private final java.util.concurrent.atomic.AtomicBoolean zoomQueued = new java.util.concurrent.atomic.AtomicBoolean();
+    private final AtomicBoolean zoomQueued = new AtomicBoolean();
     volatile boolean recording, extraLenses;
     volatile int deviceDeg;
-    private volatile Bundle info;
+    private volatile Bundle info; // slot 0's camera
 
     private final Context ctx;
     private final ContentResolver cr;
@@ -76,18 +88,24 @@ final class Cam {
     private CameraCore local;
     private volatile ICameraCore remote;
     private ICameraCore core;
-    private String openId;
-    private boolean sessionReady;
+    private volatile Gl gl;
+    private volatile Surface previewSurface; // kept so a restarted GL stage finds the window
+    private final Map<String, Bundle> infos = new HashMap<>();
+    // Open slots: camera id, zoom factor relative to the main lens, selfie or not, stream size, streaming.
+    private String[] ids = {};
+    private float[] factor = {};
+    private boolean[] isFront = {};
+    private Size[] sizes = {};
+    private boolean[] ready = {};
+    private int pipSlot = -1, big;
+    private boolean opened;
     private int sensorDeg;
-    private volatile Surface preview;
-    private volatile Size surfaceSize;
-    private Size previewSize;
-    private Surface recorderSurface;
     private MediaRecorder recorder;
     private Uri recUri;
     private ParcelFileDescriptor recPfd;
     private ImageReader jpeg;
-    private int[] region;
+    private float[] focus; // last tap, as a fraction of the preview
+    private final Runnable swap = this::swapSizes;
 
     private final ICameraCallback.Stub coreCallback = new ICameraCallback.Stub() {
         @Override
@@ -119,6 +137,8 @@ final class Cam {
 
     void start() {
         if (thread != null) return;
+        gl = new Gl();
+        if (previewSurface != null) gl.setPreview(previewSurface);
         thread = new HandlerThread("cam");
         thread.start();
         bg = new Handler(thread.getLooper());
@@ -142,6 +162,8 @@ final class Cam {
         }
         thread = null;
         bg = null;
+        gl.release();
+        gl = null;
     }
 
     /** Shizuku service connected (or gone, with null): switch cores and reopen. */
@@ -164,36 +186,41 @@ final class Cam {
     }
 
     private void useCore(ICameraCore r) {
+        infos.clear();
         if (r != null) {
             core = r;
-            extraLenses = info(r, HIDDEN_IDS[ULTRA]) != null && info(r, HIDDEN_IDS[TELE]) != null
-                    && info(r, COMBINED_ID) != null;
+            extraLenses = info(HIDDEN_IDS[ULTRA]) != null && info(HIDDEN_IDS[TELE]) != null && info(COMBINED_ID) != null;
         } else {
             if (local == null) local = CameraCore.local(ctx);
             core = local;
             extraLenses = false;
         }
-        if (!extraLenses) lens = MAIN;
     }
 
-    private static Bundle info(ICameraCore c, String id) {
+    private Bundle info(String id) {
+        if (id == null) return null;
+        if (infos.containsKey(id)) return infos.get(id);
+        Bundle b;
         try {
-            return c.info(id);
+            b = core.info(id);
         } catch (Exception e) {
-            return null;
+            b = null;
         }
+        infos.put(id, b);
+        return b;
     }
 
+    /** The preview window; blocks on the GL thread, so call it from the surface callbacks. */
     void setSurface(Surface s, int w, int h) {
-        preview = s;
-        surfaceSize = new Size(w, h);
-        post(this::maybeCreateSession);
+        previewSurface = s;
+        Gl g = gl;
+        if (g != null) g.setPreview(s);
     }
 
     void clearSurface() {
-        preview = null;
-        surfaceSize = null;
-        post(this::closeSession);
+        previewSurface = null;
+        Gl g = gl;
+        if (g != null) g.setPreview(null);
     }
 
     // ---- settings --------------------------------------------------------------------
@@ -202,36 +229,33 @@ final class Cam {
         post(() -> {
             if (recording || video == v) return;
             video = v;
+            if (!v) pip = false;
             torch = false;
-            region = null;
-            configure();
+            zoom = 1f;
+            focus = null;
+            reopen();
             changed();
         });
     }
 
+    /** Front/back. Works while recording: the clip shows a short freeze while cameras change. */
     void switchCamera() {
         post(() -> {
-            if (recording) return;
             front = !front;
-            lens = MAIN;
             zoom = 1f;
             torch = false;
-            region = null;
-            closeCamera();
-            open();
+            focus = null;
+            reopen();
             changed();
         });
     }
 
-    /** Switch between ultrawide, main and telephoto at 60 fps (needs Shizuku). Not while recording. */
-    void setLens(int l) {
+    /** Reaction video: the other-facing camera as an inset. Video only; also works while recording. */
+    void setPip(boolean on) {
         post(() -> {
-            if (recording || front || smooth() || lens == l || (l != MAIN && !extraLenses)) return;
-            lens = l;
-            zoom = 1f;
-            region = null;
-            closeCamera();
-            open();
+            if (!video || pip == on) return;
+            pip = on;
+            reopen();
             changed();
         });
     }
@@ -241,15 +265,7 @@ final class Cam {
             if (recording) return;
             this.uhd = uhd;
             this.fps = fps;
-            if (cameraId().equals(openId)) {
-                configure();
-            } else { // 30 <-> 60 moves between the combined camera and single lenses
-                lens = MAIN;
-                zoom = 1f;
-                region = null;
-                closeCamera();
-                open();
-            }
+            reopen();
             changed();
         });
     }
@@ -265,8 +281,7 @@ final class Cam {
 
     void setTorch(boolean on) {
         post(() -> {
-            Bundle i = info;
-            if (i == null || !i.getBoolean("flash")) return;
+            if (flashSlot() < 0) return;
             torch = on;
             repeat();
             changed();
@@ -281,7 +296,14 @@ final class Cam {
             zoomQueued.set(false);
             float[] r = zoomRange();
             zoom = Math.max(r[0], Math.min(r[1], zoomTarget));
+            if (opened && !Arrays.equals(plan().ids, ids)) { // another lens pair or lens: short freeze
+                reopen();
+                changed();
+                return;
+            }
+            pickVisible(true);
             repeat();
+            scheduleSwap();
         });
     }
 
@@ -296,18 +318,8 @@ final class Cam {
     /** nx, ny: tap position as a fraction of the preview view (portrait). */
     void focusAt(float nx, float ny) {
         post(() -> {
-            Bundle i = info;
-            if (i == null || !sessionReady) return;
-            // Portrait preview to sensor coordinates. shortcut: assumes sensor orientation 90 (back)
-            // and 270 mirrored (front), true on this phone; generalise before supporting other devices.
-            float sx = front ? 1 - ny : ny;
-            float sy = 1 - nx;
-            // With CONTROL_ZOOM_RATIO the full active array maps to the zoomed field of view.
-            int[] a = i.getIntArray("activeArray");
-            int half = Math.min(a[0], a[1]) / 12;
-            int cx = (int) (sx * a[0]), cy = (int) (sy * a[1]);
-            region = new int[]{Math.max(0, cx - half), Math.max(0, cy - half),
-                    Math.min(a[0] - 1, cx + half), Math.min(a[1] - 1, cy + half)};
+            if (!opened) return;
+            focus = new float[]{nx, ny};
             repeat();
         });
     }
@@ -320,20 +332,11 @@ final class Cam {
         });
     }
 
-    /** At 30 fps the back camera is the combined one: smooth zoom 0.5x to 50x across all lenses. */
-    boolean smooth() {
-        return extraLenses && !front && fps <= 30; // the combined camera crashes the HAL at 60 fps (ArcSoft SAT abort)
-    }
-
-    /** Multiply the current zoom ratio by this to get zoom relative to the main lens. */
-    float zoomFactor() {
-        return front || smooth() ? 1f : LENS_FACTOR[lens];
-    }
-
+    /** Zoom range relative to the main lens. */
     float[] zoomRange() {
-        Bundle i = info;
-        float[] r = i == null ? null : i.getFloatArray("zoomRange");
-        return r != null ? r : new float[]{1, 1};
+        if (front || !extraLenses) return range(front ? frontId : backId);
+        if (!video || fps <= 30) return range(COMBINED_ID);
+        return new float[]{LENS_FACTOR[ULTRA], LENS_FACTOR[TELE] * range(HIDDEN_IDS[TELE])[1]};
     }
 
     int[] evRange() {
@@ -362,99 +365,242 @@ final class Cam {
         main.post(() -> ui.onMessage(text));
     }
 
-    private String cameraId() {
-        if (front) return frontId;
-        if (smooth()) return COMBINED_ID;
-        return lens == MAIN ? backId : HIDDEN_IDS[lens];
+    private float[] range(String id) {
+        Bundle i = info(id);
+        float[] r = i == null ? null : i.getFloatArray("zoomRange");
+        return r != null ? r : new float[]{1, 1};
+    }
+
+    private String lensId(int l) {
+        return l == MAIN ? backId : HIDDEN_IDS[l];
+    }
+
+    /** Lens with the largest zoom factor at or below the zoom. */
+    private static int lensFor(float z) {
+        return z >= LENS_FACTOR[TELE] - 0.01f ? TELE : z >= LENS_FACTOR[MAIN] - 0.01f ? MAIN : ULTRA;
+    }
+
+    /** Which cameras the current settings need, slot 0 first. */
+    private static final class Plan {
+        final String[] ids;
+        final float[] factor;
+        final boolean[] front;
+        final int pip;
+
+        Plan(String[] ids, float[] factor, boolean[] front, int pip) {
+            this.ids = ids;
+            this.factor = factor;
+            this.front = front;
+            this.pip = pip;
+        }
+    }
+
+    private Plan plan() {
+        boolean inset = pip && video;
+        if (front) {
+            return inset ? new Plan(new String[]{frontId, backId}, new float[]{1, 1}, new boolean[]{true, false}, 1)
+                    : new Plan(new String[]{frontId}, new float[]{1}, new boolean[]{true}, -1);
+        }
+        String back = backId;
+        float f = 1;
+        if (extraLenses && (!video || fps <= 30)) {
+            back = COMBINED_ID;
+        } else if (extraLenses && !inset) {
+            // 60 fps lens pair. Changing pair reopens both cameras, so keep the open pair while the
+            // zoom stays in its range: (ultra, main) covers 0.5x to 3x, (main, tele) 1x and up.
+            boolean ultraPair = ids.length == 2 && HIDDEN_IDS[ULTRA].equals(ids[0]);
+            boolean wantUltra = zoom < LENS_FACTOR[MAIN] - 0.01f || (ultraPair && zoom < LENS_FACTOR[TELE] - 0.01f);
+            return wantUltra
+                    ? new Plan(new String[]{HIDDEN_IDS[ULTRA], backId}, new float[]{LENS_FACTOR[ULTRA], 1}, new boolean[2], -1)
+                    : new Plan(new String[]{backId, HIDDEN_IDS[TELE]}, new float[]{1, LENS_FACTOR[TELE]}, new boolean[2], -1);
+        } else if (extraLenses) { // 60 fps with an inset: one back lens by zoom (three cameras at once are refused)
+            int l = lensFor(zoom);
+            back = lensId(l);
+            f = LENS_FACTOR[l];
+        }
+        return inset ? new Plan(new String[]{back, frontId}, new float[]{f, 1}, new boolean[]{false, true}, 1)
+                : new Plan(new String[]{back}, new float[]{f}, new boolean[]{false}, -1);
+    }
+
+    private void reopen() {
+        if (bg != null) bg.removeCallbacks(swap);
+        open();
     }
 
     private void open() {
-        String id = cameraId();
-        Bundle i = info(core, id);
-        if (i == null) {
-            msg("Camera " + id + " isn't available");
-            return;
+        Plan p = plan();
+        for (String id : p.ids) {
+            if (info(id) == null) {
+                msg("Camera " + id + " isn't available");
+                return;
+            }
         }
-        info = i;
-        openId = id;
-        sensorDeg = i.getInt("sensorDeg");
-        configure();
-        changed();
-    }
-
-    private void closeCamera() {
-        closeSession();
-        try {
-            if (core != null) core.close();
-        } catch (Exception ignored) {
-        }
-        openId = null;
-    }
-
-    private void closeSession() {
-        sessionReady = false;
-        try {
-            if (core != null) core.closeSession();
-        } catch (Exception ignored) {
-        }
-        if (jpeg != null) {
-            jpeg.close();
-            jpeg = null;
-        }
-        if (recorderSurface != null) {
-            recorderSurface.release();
-            recorderSurface = null;
-        }
-    }
-
-    /** Rebuild the session for the current settings; waits for the preview surface size if needed. */
-    private void configure() {
-        if (openId == null) return;
-        closeSession();
-        previewSize = pickPreviewSize();
-        Size ps = previewSize;
-        main.post(() -> ui.onPreviewSize(ps));
-        maybeCreateSession();
-    }
-
-    private void maybeCreateSession() {
-        if (openId == null || sessionReady || preview == null || previewSize == null) return;
-        if (!previewSize.equals(surfaceSize)) return; // UI is still resizing the SurfaceView
-        createSession();
-    }
-
-    private void createSession() {
         String err;
         try {
-            Surface[] outs;
-            if (video) {
-                recorderSurface = MediaCodec.createPersistentInputSurface();
-                // A throwaway recorder gives the persistent surface its size and format before the camera sees it.
-                File dummy = new File(ctx.getCacheDir(), "init.mp4");
-                newRecorder(false, null, dummy).release();
-                dummy.delete();
-                outs = new Surface[]{preview, recorderSurface};
-            } else {
-                Size js = pickJpegSize();
-                jpeg = ImageReader.newInstance(js.getWidth(), js.getHeight(), ImageFormat.JPEG, 2);
-                jpeg.setOnImageAvailableListener(this::savePhoto, bg);
-                outs = new Surface[]{preview, jpeg.getSurface()};
-            }
-            err = core.open(openId, outs, params(), coreCallback);
+            err = core.openDevices(p.ids, coreCallback);
         } catch (Exception e) {
             err = e.getMessage();
         }
         if (err != null) {
-            fallback(err);
+            opened = false;
+            ids = new String[0];
+            if (pip) { // two cameras refused: carry on with one
+                pip = false;
+                msg("Picture-in-picture isn't available here");
+                changed();
+                open();
+            } else {
+                msg("Camera failed: " + err);
+            }
             return;
         }
-        sessionReady = true;
+        ids = p.ids;
+        factor = p.factor;
+        isFront = p.front;
+        pipSlot = p.pip;
+        sizes = new Size[ids.length];
+        ready = new boolean[ids.length];
+        info = info(ids[0]);
+        sensorDeg = info.getInt("sensorDeg");
+        opened = true;
+        gl.setSources(isFront, pipSlot);
+        big = fitSlot(false);
+        configure();
+        pickVisible(false);
+        changed();
+    }
+
+    private void closeCamera() {
+        opened = false;
+        if (bg != null) bg.removeCallbacks(swap);
+        try {
+            if (core != null) core.close();
+        } catch (Exception ignored) {
+        }
+        ids = new String[0];
+        closeJpeg();
+    }
+
+    private void closeJpeg() {
+        if (jpeg != null) {
+            jpeg.close();
+            jpeg = null;
+        }
+    }
+
+    /** Builds every slot's session for the current settings. */
+    private void configure() {
+        if (!opened) return;
+        closeJpeg();
+        Size shown = video ? FHD : pickPreviewSize();
+        main.post(() -> ui.onPreviewSize(shown));
+        for (int s = 0; s < ids.length; s++) {
+            String err = configureSlot(s, streamSize(s));
+            if (err != null) {
+                fallback(err);
+                return;
+            }
+        }
         repeat();
     }
 
-    /** Step down 60 fps, then 4K until the session works. */
+    private String configureSlot(int s, Size size) {
+        ready[s] = false;
+        sizes[s] = size;
+        try {
+            Surface in = gl.input(s, size.getWidth(), size.getHeight());
+            Surface[] outs;
+            if (!video && s == 0) {
+                Size js = pickJpegSize();
+                jpeg = ImageReader.newInstance(js.getWidth(), js.getHeight(), ImageFormat.JPEG, 2);
+                jpeg.setOnImageAvailableListener(this::savePhoto, bg);
+                outs = new Surface[]{in, jpeg.getSurface()};
+            } else {
+                outs = new Surface[]{in};
+            }
+            String err = core.configure(s, outs, params(s));
+            if (err != null) return err;
+        } catch (Exception e) {
+            return e.getMessage();
+        }
+        ready[s] = true;
+        return null;
+    }
+
+    /**
+     * Stream size of a slot: the shown lens gets the video size, helpers and the inset 1080p (two
+     * 4K60 streams at once drop to about 34 fps). Photos: a 4:3 preview stream.
+     */
+    private Size streamSize(int s) {
+        if (!video) return pickPreviewSize();
+        return largest16x9(info(ids[s]), uhd && s == big ? UHD : FHD);
+    }
+
+    private static Size largest16x9(Bundle i, Size max) {
+        int[] s = i.getIntArray("previewSizes");
+        Size best = null;
+        for (int k = 0; k + 1 < s.length; k += 2) {
+            int w = s[k], h = s[k + 1];
+            if (w > max.getWidth() || h > max.getHeight() || Math.abs((double) w / h - 16 / 9.0) > 0.01) continue;
+            if (best == null || w * h > best.getWidth() * best.getHeight()) best = new Size(w, h);
+        }
+        return best != null ? best : max;
+    }
+
+    /** Lens pair: the slot with the largest factor at or below the zoom, optionally only streaming ones. */
+    private int fitSlot(boolean streaming) {
+        if (pipSlot >= 0 || ids.length != 2) return 0;
+        int v = factor[0] <= factor[1] ? 0 : 1; // the wider lens frames any zoom in range
+        for (int s = 0; s < 2; s++) {
+            if ((ready[s] || !streaming) && factor[s] <= zoom + 0.01f && factor[s] > factor[v]) v = s;
+        }
+        return v;
+    }
+
+    /** Show the streaming lens that fits the zoom. */
+    private void pickVisible(boolean fade) {
+        int v = fitSlot(true);
+        Gl g = gl;
+        if (g != null) g.setVisible(v, fade);
+    }
+
+    /** 4K at 60 fps: after the zoom settles on the other lens, give that lens the 4K stream. */
+    private void scheduleSwap() {
+        if (bg == null) return;
+        bg.removeCallbacks(swap);
+        if (video && uhd && pipSlot < 0 && ids.length == 2) bg.postDelayed(swap, SWAP_DELAY_MS);
+    }
+
+    private void swapSizes() {
+        if (!opened || ids.length != 2 || pipSlot >= 0) return;
+        int target = fitSlot(false);
+        if (target == big) return;
+        int old = big;
+        // Old 4K lens to 1080p first (it isn't shown), then the shown lens to 4K. Meanwhile the
+        // other lens stands in if it can frame this zoom; otherwise the picture holds briefly.
+        String err = configureSlot(old, largest16x9(info(ids[old]), FHD));
+        if (err == null) {
+            repeatSlot(old);
+            ready[target] = false;
+            pickVisible(false);
+            err = configureSlot(target, largest16x9(info(ids[target]), UHD));
+        }
+        if (err != null) {
+            msg("Lens change failed: " + err);
+            reopen();
+            return;
+        }
+        big = target;
+        repeatSlot(target);
+        pickVisible(true);
+    }
+
+    /** Drop the inset, then 60 fps, then 4K until the sessions work. */
     private void fallback(String err) {
-        if (video && fps == 60) {
+        if (pip) {
+            pip = false;
+            msg("Picture-in-picture isn't available at this format");
+        } else if (video && fps == 60) {
             fps = 30;
             msg("60 fps isn't available here, using 30");
         } else if (video && uhd) {
@@ -465,7 +611,7 @@ final class Cam {
             return;
         }
         changed();
-        configure();
+        reopen();
     }
 
     private Bundle params() {
@@ -482,14 +628,60 @@ final class Cam {
         p.putFloat("zoom", zoom);
         p.putInt("ev", ev);
         p.putBoolean("torch", torch);
-        if (region != null) p.putIntArray("region", region);
         return p;
     }
 
+    /** params() for one slot's camera: its own zoom, focus region, AF modes and flash. */
+    private Bundle params(int s) {
+        Bundle p = params();
+        Bundle i = info(ids[s]);
+        int af = p.getInt("af", -1);
+        if (af >= 0 && !has(i.getIntArray("afModes"), af)) p.remove("af");
+        p.putBoolean("ois", i.getBoolean("ois"));
+        p.putBoolean("torch", torch && s == flashSlot());
+        if (s == pipSlot) {
+            p.putFloat("zoom", 1f);
+            p.putInt("ev", 0);
+            return p;
+        }
+        float[] r = range(ids[s]);
+        p.putFloat("zoom", Math.max(r[0], Math.min(r[1], zoom / factor[s])));
+        if (focus != null) p.putIntArray("region", focusRegion(i, isFront[s]));
+        return p;
+    }
+
+    /** Tap point to a metering box in the camera's active array. */
+    private int[] focusRegion(Bundle i, boolean selfie) {
+        float nx = focus[0], ny = focus[1];
+        // Portrait preview to sensor coordinates. shortcut: assumes sensor orientation 90 (back)
+        // and 270 mirrored (front), true on this phone; generalise before supporting other devices.
+        float sx = selfie ? 1 - ny : ny;
+        float sy = 1 - nx;
+        // With CONTROL_ZOOM_RATIO the full active array maps to the zoomed field of view.
+        int[] a = i.getIntArray("activeArray");
+        int half = Math.min(a[0], a[1]) / 12;
+        int cx = (int) (sx * a[0]), cy = (int) (sy * a[1]);
+        return new int[]{Math.max(0, cx - half), Math.max(0, cy - half),
+                Math.min(a[0] - 1, cx + half), Math.min(a[1] - 1, cy + half)};
+    }
+
+    /** The back slot that drives the torch (the back lenses share one flash LED). */
+    private int flashSlot() {
+        for (int s = 0; s < ids.length; s++) {
+            if (s == pipSlot || isFront[s]) continue;
+            Bundle i = info(ids[s]);
+            if (i != null && i.getBoolean("flash")) return s;
+        }
+        return -1;
+    }
+
     private void repeat() {
-        if (!sessionReady) return;
+        for (int s = 0; s < ids.length; s++) if (ready[s]) repeatSlot(s);
+    }
+
+    private void repeatSlot(int s) {
         try {
-            String err = core.repeat(params(), recording ? new int[]{0, 1} : new int[]{0});
+            String err = core.repeat(s, params(s), new int[]{0});
             if (err != null) msg("Preview failed: " + err);
         } catch (Exception e) {
             msg("Preview failed: " + e.getMessage());
@@ -527,7 +719,7 @@ final class Cam {
     }
 
     private Size videoSize() {
-        return uhd ? new Size(3840, 2160) : new Size(1920, 1080);
+        return uhd ? UHD : FHD;
     }
 
     private int bitrate() {
@@ -535,18 +727,18 @@ final class Cam {
         return fps == 60 ? 40_000_000 : 24_000_000;
     }
 
+    /** JPEG orientation of slot 0's camera for the current phone rotation. */
     private int rotation() {
         return front ? (sensorDeg - deviceDeg + 360) % 360 : (sensorDeg + deviceDeg) % 360;
     }
 
-    private MediaRecorder newRecorder(boolean withAudio, FileDescriptor fd, File file) throws Exception {
+    private MediaRecorder newRecorder(boolean withAudio, FileDescriptor fd, int deg) throws Exception {
         MediaRecorder r = new MediaRecorder(ctx);
         try {
             if (withAudio) r.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
             r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
             r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
-            if (fd != null) r.setOutputFile(fd);
-            else r.setOutputFile(file);
+            r.setOutputFile(fd);
             Size vs = videoSize();
             r.setVideoSize(vs.getWidth(), vs.getHeight());
             r.setVideoFrameRate(fps);
@@ -558,8 +750,8 @@ final class Cam {
                 r.setAudioSamplingRate(48000);
                 r.setAudioEncodingBitRate(256_000);
             }
-            r.setOrientationHint(rotation());
-            r.setInputSurface(recorderSurface);
+            // GL draws every camera in the back camera's frame, so one hint covers lens and camera changes.
+            r.setOrientationHint(Gl.hint(deg));
             r.prepare();
             return r;
         } catch (Exception e) {
@@ -588,15 +780,17 @@ final class Cam {
     }
 
     private void startRecording() {
-        if (!sessionReady || recorderSurface == null) return;
+        if (!opened) return;
         try {
             recUri = insertPending("VID_" + stamp() + ".mp4", "video/mp4",
                     MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));
             recPfd = cr.openFileDescriptor(recUri, "rw");
-            recorder = newRecorder(audio, recPfd.getFileDescriptor(), null);
+            int deg = deviceDeg;
+            recorder = newRecorder(audio, recPfd.getFileDescriptor(), deg);
+            Surface in = recorder.getSurface();
             recorder.start();
+            gl.setEncoder(in, deg); // the cameras are already streaming: no session change, no warm-up
             recording = true;
-            repeat(); // same session, one more target: no reconfiguration, no warm-up
             main.post(() -> ui.onRecording(true));
         } catch (Exception e) {
             if (recorder != null) {
@@ -613,7 +807,7 @@ final class Cam {
 
     private void stopRecording() {
         recording = false;
-        repeat(); // stop feeding the encoder before stopping it
+        gl.setEncoder(null, 0); // stop feeding the encoder before stopping it
         boolean ok = true;
         try {
             recorder.stop();
@@ -645,12 +839,12 @@ final class Cam {
     }
 
     private void takePhoto() {
-        if (!sessionReady || jpeg == null) return;
-        Bundle p = params();
+        if (!opened || jpeg == null) return;
+        Bundle p = params(0);
         p.putInt("template", CameraDevice.TEMPLATE_STILL_CAPTURE);
         p.putInt("jpegOrientation", rotation());
         try {
-            String err = core.capture(p, new int[]{0, 1});
+            String err = core.capture(0, p, new int[]{0, 1});
             if (err != null) msg("Photo failed: " + err);
         } catch (Exception e) {
             msg("Photo failed: " + e.getMessage());

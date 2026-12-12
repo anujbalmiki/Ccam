@@ -35,6 +35,7 @@
         <ImageView android:id="@+id/torch" style="@style/TopIcon" android:contentDescription="Torch" android:src="@drawable/ic_flash_off" />
         <ImageView android:id="@+id/stab" style="@style/TopIcon" android:contentDescription="Stabilization" android:src="@drawable/ic_stab_on" />
         <ImageView android:id="@+id/grid" style="@style/TopIcon" android:contentDescription="Grid" android:src="@drawable/ic_grid" />
+        <ImageView android:id="@+id/pip" style="@style/TopIcon" android:contentDescription="Reaction video: selfie inset" android:src="@drawable/ic_pip" />
         <TextView android:id="@+id/format" style="@style/TopText" android:contentDescription="Resolution and frame rate" android:text="4K\n60" />
     </LinearLayout>
 
