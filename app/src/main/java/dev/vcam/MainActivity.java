@@ -131,6 +131,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         format.setOnClickListener(v -> cycleFormat());
         modeVideo.setOnClickListener(v -> setMode(true));
         modePhoto.setOnClickListener(v -> setMode(false));
+        findViewById(R.id.modePano).setOnClickListener(v -> { if (!cam.recording) startActivity(new Intent(this, PanoramaActivity.class)); });
         for (int i = 0; i < pills.length; i++) {
             int k = i;
             pills[i].setOnClickListener(v -> tapPill(k));
