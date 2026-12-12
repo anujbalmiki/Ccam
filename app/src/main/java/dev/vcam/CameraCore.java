@@ -117,6 +117,7 @@ public class CameraCore extends ICameraCore.Stub {
                 Size[] s = maxMap.getOutputSizes(ImageFormat.JPEG);
                 if (s != null) b.putIntArray("jpegSizesMaxRes", flatten(s));
             }
+            b.putIntArray("yuvSizes", flatten(map.getOutputSizes(ImageFormat.YUV_420_888))); // long exposure
             return b;
         } catch (Exception e) {
             return null; // hidden from this process, or no such camera

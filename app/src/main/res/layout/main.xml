@@ -20,6 +20,12 @@
             android:id="@+id/overlay"
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
+
+        <dev.vcam.TiltBand
+            android:id="@+id/tiltBand"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:visibility="gone" />
     </dev.vcam.AspectFrame>
 
     <LinearLayout
@@ -37,6 +43,7 @@
         <ImageView android:id="@+id/grid" style="@style/TopIcon" android:contentDescription="Grid" android:src="@drawable/ic_grid" />
         <ImageView android:id="@+id/pip" style="@style/TopIcon" android:contentDescription="Reaction video: selfie inset" android:src="@drawable/ic_pip" />
         <TextView android:id="@+id/format" style="@style/TopText" android:contentDescription="Resolution and frame rate" android:text="4K\n60" />
+        <TextView android:id="@+id/fxChip" style="@style/TopText" android:contentDescription="Timelapse speed or long exposure style" android:visibility="gone" />
         <TextView android:id="@+id/ultra" style="@style/TopText" android:contentDescription="50 megapixel photos" android:text="50M" android:visibility="gone" />
     </LinearLayout>
 
@@ -116,6 +123,9 @@
             <TextView android:id="@+id/modePhoto" style="@style/Mode" android:text="PHOTO" />
             <TextView android:id="@+id/modePro" style="@style/Mode" android:text="PRO" />
             <TextView android:id="@+id/modeNight" style="@style/Mode" android:text="NIGHT" />
+            <TextView android:id="@+id/modeLapse" style="@style/Mode" android:text="TIMELAPSE" />
+            <TextView android:id="@+id/modeTilt" style="@style/Mode" android:text="TILT-SHIFT" />
+            <TextView android:id="@+id/modeLong" style="@style/Mode" android:text="LONG EXPOSURE" />
             <TextView android:id="@+id/modeScan" style="@style/Mode" android:text="SCAN" />
         </LinearLayout>
 

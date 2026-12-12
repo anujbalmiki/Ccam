@@ -68,6 +68,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private long recStart;
     private boolean askedPermissions, askedShizuku, coreBound;
     private OrientationEventListener orientation;
+    private EffectModes fx;
 
     private Shizuku.UserServiceArgs coreArgs;
     private final ServiceConnection coreConn = new ServiceConnection() {
@@ -127,6 +128,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         gallery.setClipToOutline(true);
 
         cam = new Cam(this, this);
+        fx = new EffectModes(this, cam);
         preview.getHolder().addCallback(this);
 
         torch.setOnClickListener(v -> cam.setTorch(!cam.torch));
@@ -143,6 +145,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         proPanel = new ProPanel(findViewById(R.id.proPanel), cam);
         modePro.setOnClickListener(v -> togglePro());
         modeNight.setOnClickListener(v -> setMode(Cam.NIGHT));
+        findViewById(R.id.modeLapse).setOnClickListener(v -> setMode(Cam.TIMELAPSE));
+        findViewById(R.id.modeTilt).setOnClickListener(v -> setMode(Cam.TILT));
+        findViewById(R.id.modeLong).setOnClickListener(v -> setMode(Cam.LONG_EXP));
         if (cam.nightCap == null) modeNight.setVisibility(View.GONE);
         ultra.setOnClickListener(v -> cam.setUltraRes(!cam.ultraRes));
         findViewById(R.id.modeScan).setOnClickListener(v -> startActivity(new Intent(this, ScanActivity.class)));
@@ -441,6 +446,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         styleMode(modePhoto, cam.mode == Cam.PHOTO);
         styleMode(modePro, cam.pro.on && !night);
         styleMode(modeNight, night);
+        styleMode(findViewById(R.id.modeLapse), cam.mode == Cam.TIMELAPSE);
+        styleMode(findViewById(R.id.modeTilt), cam.mode == Cam.TILT);
+        styleMode(findViewById(R.id.modeLong), cam.mode == Cam.LONG_EXP);
+        fx.refresh();
         Bundle info = cam.info();
         ultra.setVisibility(cam.mode == Cam.PHOTO && info != null && UltraRes.size(info) != null ? View.VISIBLE : View.GONE);
         ultra.setTextColor(cam.ultraRes ? ACCENT : 0xFFFFFFFF);
