@@ -86,6 +86,7 @@ final class Cam {
     // Effect settings, used while their mode is on.
     volatile int timelapse = 10; // TIMELAPSE speed
     volatile int longStyle = LongExposure.LIGHTEN; // LONG_EXP: LIGHTEN (trails) or AVERAGE (water)
+    volatile float fNumber = 2.8f; // PORTRAIT blur strength, applied at save time (Portrait)
     volatile float tiltPos = 0.5f; // TILT band centre, fraction of the preview height (TiltBand)
     private LongExposure lx; // replaces the JPEG reader in LONG_EXP
     private boolean exposing;
@@ -252,7 +253,7 @@ final class Cam {
             }
             if (m != PHOTO) ultraRes = false;
             torch = false;
-            zoom = 1f;
+            zoom = portraitZoom();
             focus = null;
             pro.reset();
             reopen();
@@ -266,7 +267,7 @@ final class Cam {
             if (mode == NIGHT) return;
             front = !front;
             pro.reset();
-            zoom = 1f;
+            zoom = portraitZoom();
             torch = false;
             focus = null;
             reopen();
@@ -311,6 +312,11 @@ final class Cam {
             repeat();
             changed();
         });
+    }
+
+    /** PORTRAIT frames the back camera at 2x, like the stock app. */
+    private float portraitZoom() {
+        return mode == PORTRAIT && !front ? 2f : 1f;
     }
 
     void setTimelapse(int speed) {
@@ -979,9 +985,36 @@ final class Cam {
                 }
             }
             saveJpeg(bytes, -1);
+            if (mode == PORTRAIT) savePortrait(bytes);
         } catch (Exception e) {
             msg("Photo not saved: " + e.getMessage());
         }
+    }
+
+    /** Portrait mode: blur the background off the camera thread and save it next to the normal photo. */
+    private void savePortrait(byte[] jpeg) {
+        float f = fNumber;
+        Portrait.EXEC.execute(() -> {
+            Uri uri = null;
+            try {
+                byte[] out = Portrait.render(jpeg, f);
+                if (out == null) {
+                    msg("No subject found, kept the normal photo");
+                    return;
+                }
+                uri = insertPending("IMG_" + stamp() + "_PORTRAIT.jpg", "image/jpeg",
+                        MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));
+                try (OutputStream os = cr.openOutputStream(uri)) {
+                    os.write(out);
+                }
+                publish(uri);
+                Uri saved = uri;
+                main.post(() -> ui.onSaved(saved, "image/jpeg"));
+            } catch (Exception | OutOfMemoryError e) {
+                if (uri != null) cr.delete(uri, null, null);
+                msg("Portrait not saved: " + e.getMessage());
+            }
+        });
     }
 
     /** Merges LongExposure.MILLIS of frames from the YUV reader, then saves the JPEG. */

@@ -32,4 +32,7 @@ dependencies {
     implementation("dev.rikka.shizuku:provider:$shizuku")
     implementation("com.google.zxing:core:3.5.4")
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
+    // Portrait: subject segmentation (Play services model), selfie segmentation as the bundled fallback.
+    implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
+    implementation("com.google.mlkit:segmentation-selfie:16.0.0-beta6")
 }

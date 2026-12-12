@@ -31,6 +31,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.ImageView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -54,7 +55,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private Overlay overlay;
     private ImageView torch, stab, grid, pip, shutter, gallery, switchCam;
     private TextView format, recTime, modeVideo, modePhoto, modePro, modeNight, ultra, hint;
-    private View zoomBar;
+    private View zoomBar, fBar;
+    private TextView fLabel;
     private ProPanel proPanel;
     private TextView[] pills;
     private View modes;
@@ -120,6 +122,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         ultra = findViewById(R.id.ultra);
         hint = findViewById(R.id.hint);
         zoomBar = findViewById(R.id.zoomBar);
+        fBar = findViewById(R.id.fBar);
+        fLabel = findViewById(R.id.fLabel);
         shutter = findViewById(R.id.shutter);
         gallery = findViewById(R.id.gallery);
         switchCam = findViewById(R.id.switchCam);
@@ -145,6 +149,22 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         proPanel = new ProPanel(findViewById(R.id.proPanel), cam);
         modePro.setOnClickListener(v -> togglePro());
         modeNight.setOnClickListener(v -> setMode(Cam.NIGHT));
+        findViewById(R.id.modePortrait).setOnClickListener(v -> setMode(Cam.PORTRAIT));
+        ((SeekBar) findViewById(R.id.fSlider)).setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar s, int p, boolean user) {
+                cam.fNumber = Portrait.STOPS[p];
+                fLabel.setText("f/" + fmt(Portrait.STOPS[p]));
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar s) {
+            }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar s) {
+            }
+        });
         findViewById(R.id.modeLapse).setOnClickListener(v -> setMode(Cam.TIMELAPSE));
         findViewById(R.id.modeTilt).setOnClickListener(v -> setMode(Cam.TILT));
         findViewById(R.id.modeLong).setOnClickListener(v -> setMode(Cam.LONG_EXP));
@@ -446,6 +466,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         styleMode(modePhoto, cam.mode == Cam.PHOTO);
         styleMode(modePro, cam.pro.on && !night);
         styleMode(modeNight, night);
+        styleMode(findViewById(R.id.modePortrait), cam.mode == Cam.PORTRAIT);
+        fBar.setVisibility(cam.mode == Cam.PORTRAIT ? View.VISIBLE : View.GONE);
         styleMode(findViewById(R.id.modeLapse), cam.mode == Cam.TIMELAPSE);
         styleMode(findViewById(R.id.modeTilt), cam.mode == Cam.TILT);
         styleMode(findViewById(R.id.modeLong), cam.mode == Cam.LONG_EXP);
