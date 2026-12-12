@@ -1,0 +1,506 @@
+package dev.vcam;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.ComponentName;
+import android.content.ContentResolver;
+import android.content.ContentUris;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.Insets;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.MediaStore;
+import android.util.Size;
+import android.view.GestureDetector;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.OrientationEventListener;
+import android.view.ScaleGestureDetector;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.View;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
+import android.view.WindowManager;
+import android.widget.ImageView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import rikka.shizuku.Shizuku;
+
+public class MainActivity extends Activity implements SurfaceHolder.Callback, Cam.Listener {
+    private static final int ACCENT = 0xFFA8C7FA;
+    private static final int SHIZUKU_REQUEST = 7;
+    // Zoom pills, relative to the main lens. 0.5 needs Shizuku; without it 2 and 3 are digital zoom.
+    private static final float[] PILLS = {0.5f, 1f, 2f, 3f};
+
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private Cam cam;
+    private AspectFrame frame;
+    private SurfaceView preview;
+    private Overlay overlay;
+    private ImageView torch, stab, grid, shutter, gallery, switchCam;
+    private TextView format, recTime, modeVideo, modePhoto;
+    private TextView[] pills;
+    private View modes;
+    private View[] rotating;
+    private Uri lastUri;
+    private String lastMime;
+    private float zoom = 1f;
+    private android.animation.ValueAnimator zoomAnim;
+    private int ev;
+    private float evDrag;
+    private long recStart;
+    private boolean askedPermissions, askedShizuku, coreBound;
+    private OrientationEventListener orientation;
+
+    private Shizuku.UserServiceArgs coreArgs;
+    private final ServiceConnection coreConn = new ServiceConnection() {
+        @Override
+        public void onServiceConnected(ComponentName name, IBinder binder) {
+            if (binder != null && binder.pingBinder()) cam.setRemote(ICameraCore.Stub.asInterface(binder));
+        }
+
+        @Override
+        public void onServiceDisconnected(ComponentName name) {
+            cam.setRemote(null);
+        }
+    };
+    private final Shizuku.OnBinderReceivedListener shizukuReady = this::bindShizuku;
+    private final Shizuku.OnRequestPermissionResultListener shizukuPermission = (code, result) -> {
+        if (code == SHIZUKU_REQUEST && result == PackageManager.PERMISSION_GRANTED) bindShizuku();
+    };
+
+    @Override
+    protected void onCreate(Bundle state) {
+        super.onCreate(state);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        setContentView(R.layout.main);
+        WindowInsetsController ic = getWindow().getInsetsController();
+        ic.hide(WindowInsets.Type.statusBars());
+        ic.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+        View root = findViewById(R.id.root);
+        root.setOnApplyWindowInsetsListener((v, in) -> {
+            Insets nav = in.getInsets(WindowInsets.Type.navigationBars());
+            Insets cut = in.getInsets(WindowInsets.Type.displayCutout());
+            v.setPadding(0, cut.top, 0, nav.bottom);
+            return in;
+        });
+
+        frame = findViewById(R.id.previewFrame);
+        preview = findViewById(R.id.preview);
+        overlay = findViewById(R.id.overlay);
+        torch = findViewById(R.id.torch);
+        stab = findViewById(R.id.stab);
+        grid = findViewById(R.id.grid);
+        format = findViewById(R.id.format);
+        recTime = findViewById(R.id.recTime);
+        modes = findViewById(R.id.modes);
+        modeVideo = findViewById(R.id.modeVideo);
+        modePhoto = findViewById(R.id.modePhoto);
+        shutter = findViewById(R.id.shutter);
+        gallery = findViewById(R.id.gallery);
+        switchCam = findViewById(R.id.switchCam);
+        pills = new TextView[]{findViewById(R.id.z0), findViewById(R.id.z1), findViewById(R.id.z2), findViewById(R.id.z3)};
+        rotating = new View[]{torch, stab, grid, format, gallery, switchCam, pills[0], pills[1], pills[2], pills[3]};
+        gallery.setClipToOutline(true);
+
+        cam = new Cam(this, this);
+        preview.getHolder().addCallback(this);
+
+        torch.setOnClickListener(v -> cam.setTorch(!cam.torch));
+        stab.setOnClickListener(v -> cam.setStab(!cam.stab));
+        grid.setOnClickListener(v -> {
+            overlay.grid = !overlay.grid;
+            overlay.invalidate();
+            refresh();
+        });
+        format.setOnClickListener(v -> cycleFormat());
+        modeVideo.setOnClickListener(v -> setMode(true));
+        modePhoto.setOnClickListener(v -> setMode(false));
+        for (int i = 0; i < pills.length; i++) {
+            int k = i;
+            pills[i].setOnClickListener(v -> tapPill(k));
+        }
+        shutter.setOnClickListener(v -> pressShutter());
+        switchCam.setOnClickListener(v -> {
+            if (cam.recording) return;
+            switchCam.animate().rotationBy(180).setDuration(300).start();
+            zoom = 1f;
+            ev = 0;
+            cam.switchCamera();
+            cam.setEv(0);
+            refresh();
+        });
+        gallery.setOnClickListener(v -> openLast());
+        setupGestures();
+
+        orientation = new OrientationEventListener(this) {
+            @Override
+            public void onOrientationChanged(int deg) {
+                if (deg == ORIENTATION_UNKNOWN) return;
+                int snapped = ((deg + 45) / 90 * 90) % 360;
+                if (snapped == cam.deviceDeg) return;
+                cam.deviceDeg = snapped;
+                float r = -snapped;
+                if (r < -180) r += 360;
+                for (View v : rotating) v.animate().rotation(r).setDuration(250).start();
+            }
+        };
+
+        coreArgs = new Shizuku.UserServiceArgs(new ComponentName(BuildConfig.APPLICATION_ID, CameraCore.class.getName()))
+                .daemon(false)
+                .processNameSuffix("camera")
+                .debuggable(BuildConfig.DEBUG)
+                .version(BuildConfig.VERSION_CODE);
+        Shizuku.addRequestPermissionResultListener(shizukuPermission);
+        Shizuku.addBinderReceivedListenerSticky(shizukuReady);
+
+        loadLastCapture();
+        refresh();
+    }
+
+    @Override
+    protected void onDestroy() {
+        Shizuku.removeBinderReceivedListener(shizukuReady);
+        Shizuku.removeRequestPermissionResultListener(shizukuPermission);
+        if (coreBound && Shizuku.pingBinder()) Shizuku.unbindUserService(coreArgs, coreConn, true);
+        super.onDestroy();
+    }
+
+    /** Connect the Shizuku camera service if Shizuku runs and VCam may use it. Without it: main and selfie only. */
+    private void bindShizuku() {
+        if (coreBound || !Shizuku.pingBinder() || Shizuku.isPreV11()) return;
+        if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+            if (!askedShizuku && !Shizuku.shouldShowRequestPermissionRationale()) {
+                askedShizuku = true;
+                Shizuku.requestPermission(SHIZUKU_REQUEST);
+            }
+            return;
+        }
+        coreBound = true;
+        Shizuku.bindUserService(coreArgs, coreConn);
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        orientation.enable();
+        if (granted(Manifest.permission.CAMERA)) {
+            cam.audio = granted(Manifest.permission.RECORD_AUDIO);
+            cam.start();
+        } else if (!askedPermissions) {
+            askedPermissions = true;
+            requestPermissions(new String[]{Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO}, 1);
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        orientation.disable();
+        cam.stop();
+        super.onPause();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        if (granted(Manifest.permission.CAMERA)) {
+            cam.audio = granted(Manifest.permission.RECORD_AUDIO);
+            cam.start();
+        } else {
+            Toast.makeText(this, "VCam needs camera access", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private boolean granted(String p) {
+        return checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    // Volume and camera keys work as the shutter, like the stock app.
+    @Override
+    public boolean onKeyDown(int code, KeyEvent e) {
+        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_CAMERA) {
+            if (e.getRepeatCount() == 0) pressShutter();
+            return true;
+        }
+        return super.onKeyDown(code, e);
+    }
+
+    // ---- surface ---------------------------------------------------------------------
+
+    @Override
+    public void surfaceCreated(SurfaceHolder h) {
+    }
+
+    @Override
+    public void surfaceChanged(SurfaceHolder h, int fmt, int w, int ht) {
+        cam.setSurface(h.getSurface(), w, ht);
+    }
+
+    @Override
+    public void surfaceDestroyed(SurfaceHolder h) {
+        cam.clearSurface();
+    }
+
+    // ---- engine callbacks (main thread) ----------------------------------------------
+
+    @Override
+    public void onPreviewSize(Size s) {
+        frame.setRatio((float) s.getWidth() / s.getHeight());
+        preview.getHolder().setFixedSize(s.getWidth(), s.getHeight());
+    }
+
+    @Override
+    public void onRecording(boolean on) {
+        recStart = SystemClock.elapsedRealtime();
+        recTime.setVisibility(on ? View.VISIBLE : View.GONE);
+        if (on) tick();
+        refresh();
+    }
+
+    private void tick() {
+        if (!cam.recording) return;
+        long s = (SystemClock.elapsedRealtime() - recStart) / 1000;
+        recTime.setText(String.format(Locale.US, "●  %02d:%02d", s / 60, s % 60));
+        main.postDelayed(this::tick, 500);
+    }
+
+    @Override
+    public void onSaved(Uri uri, String mime) {
+        lastUri = uri;
+        lastMime = mime;
+        showThumb(uri);
+    }
+
+    @Override
+    public void onMessage(String text) {
+        Toast.makeText(this, text, Toast.LENGTH_SHORT).show();
+    }
+
+    @Override
+    public void onSettingsChanged() {
+        refresh();
+    }
+
+    // ---- UI actions ------------------------------------------------------------------
+
+    private void pressShutter() {
+        shutter.animate().scaleX(0.9f).scaleY(0.9f).setDuration(80)
+                .withEndAction(() -> shutter.animate().scaleX(1f).scaleY(1f).setDuration(80).start()).start();
+        cam.shutter();
+    }
+
+    private void setMode(boolean video) {
+        if (cam.recording || cam.video == video) return;
+        zoom = 1f;
+        ev = 0;
+        cam.setZoom(1f);
+        cam.setEv(0);
+        cam.setVideo(video);
+    }
+
+    private void cycleFormat() {
+        boolean uhd = cam.uhd;
+        int fps = cam.fps;
+        if (uhd && fps == 60) cam.setFormat(true, 30);
+        else if (uhd) cam.setFormat(false, 60);
+        else if (fps == 60) cam.setFormat(false, 30);
+        else cam.setFormat(true, 60);
+    }
+
+    private boolean lensPills() {
+        return cam.extraLenses && !cam.front;
+    }
+
+    private void tapPill(int i) {
+        float target = PILLS[i];
+        if (cam.smooth()) { // one camera: glide the zoom, the HAL hands off between lenses
+            if (zoomAnim != null) zoomAnim.cancel();
+            zoomAnim = android.animation.ValueAnimator.ofFloat(zoom, target).setDuration(300);
+            zoomAnim.addUpdateListener(a -> setZoom((float) a.getAnimatedValue()));
+            zoomAnim.start();
+            return;
+        }
+        int lens = !lensPills() ? Cam.MAIN : target < 1 ? Cam.ULTRA : target >= 3 ? Cam.TELE : Cam.MAIN;
+        if (lens != cam.lens) {
+            if (cam.recording) {
+                onMessage("Lenses can't change while recording at 60 fps");
+                return;
+            }
+            ev = 0;
+            cam.setLens(lens);
+        }
+        zoom = target / Cam.LENS_FACTOR[lens];
+        cam.setZoom(zoom);
+        refreshZoom(lens);
+    }
+
+    private void setZoom(float z) {
+        float[] r = cam.zoomRange();
+        zoom = Math.max(r[0], Math.min(r[1], z));
+        cam.setZoom(zoom);
+        refreshZoom(cam.lens);
+    }
+
+    private void setupGestures() {
+        float dp = getResources().getDisplayMetrics().density;
+        ScaleGestureDetector scale = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            @Override
+            public boolean onScale(ScaleGestureDetector d) {
+                setZoom(zoom * d.getScaleFactor());
+                return true;
+            }
+        });
+        GestureDetector gestures = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onDown(MotionEvent e) {
+                return true;
+            }
+
+            @Override
+            public boolean onSingleTapUp(MotionEvent e) {
+                cam.focusAt(e.getX() / frame.getWidth(), e.getY() / frame.getHeight());
+                overlay.showFocus(e.getX(), e.getY());
+                evDrag = 0;
+                return true;
+            }
+
+            @Override
+            public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
+                // After a tap, dragging up or down sets exposure, like the stock app's sun slider.
+                if (scale.isInProgress() || !overlay.focusVisible() || Math.abs(dy) < Math.abs(dx)) return false;
+                evDrag += dy;
+                int steps = (int) (evDrag / (16 * dp));
+                if (steps == 0) return true;
+                evDrag -= steps * 16 * dp;
+                int[] r = cam.evRange();
+                ev = Math.max(r[0], Math.min(r[1], ev + steps));
+                cam.setEv(ev);
+                overlay.showEv(String.format(Locale.US, "EV %+.1f", ev * cam.evStep()));
+                return true;
+            }
+
+            @Override
+            public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
+                if (Math.abs(vx) < 1000 || Math.abs(vx) < 2 * Math.abs(vy)) return false;
+                setMode(vx > 0); // swipe right: VIDEO, swipe left: PHOTO
+                return true;
+            }
+        });
+        frame.setOnTouchListener((v, e) -> {
+            scale.onTouchEvent(e);
+            if (!scale.isInProgress()) gestures.onTouchEvent(e);
+            return true;
+        });
+    }
+
+    private void refresh() {
+        boolean video = cam.video, rec = cam.recording;
+        int vis = video ? View.VISIBLE : View.GONE;
+        torch.setVisibility(vis);
+        stab.setVisibility(vis);
+        format.setVisibility(vis);
+        torch.setImageResource(cam.torch ? R.drawable.ic_flash_on : R.drawable.ic_flash_off);
+        stab.setImageResource(cam.stab ? R.drawable.ic_stab_on : R.drawable.ic_stab_off);
+        grid.setAlpha(overlay.grid ? 1f : 0.5f);
+        format.setText((cam.uhd ? "4K" : "FHD") + "\n" + cam.fps);
+        // Settings that rebuild the session are locked while recording.
+        for (View v : new View[]{stab, format}) v.setAlpha(rec ? 0.35f : 1f);
+        styleMode(modeVideo, video);
+        styleMode(modePhoto, !video);
+        modes.setVisibility(rec ? View.INVISIBLE : View.VISIBLE);
+        switchCam.setVisibility(rec ? View.INVISIBLE : View.VISIBLE);
+        shutter.setImageResource(!video ? R.drawable.shutter_photo
+                : rec ? R.drawable.shutter_stop : R.drawable.shutter_video);
+        zoom = cam.zoom;
+        refreshZoom(cam.lens);
+    }
+
+    private void styleMode(TextView t, boolean selected) {
+        t.setTextColor(selected ? ACCENT : 0xFFFFFFFF);
+        t.setBackgroundResource(selected ? R.drawable.mode_selected : 0);
+    }
+
+    /** Highlight the pill at or below the current zoom; it shows the real zoom, e.g. "1.4x". */
+    private void refreshZoom(int lens) {
+        boolean extra = lensPills();
+        float factor = cam.front || cam.smooth() ? 1f : Cam.LENS_FACTOR[lens];
+        float effective = factor * zoom;
+        int active = extra ? 0 : 1;
+        for (int i = 0; i < pills.length; i++) {
+            if ((extra || i > 0) && effective >= PILLS[i] - 0.05f) active = i;
+        }
+        for (int i = 0; i < pills.length; i++) {
+            TextView p = pills[i];
+            p.setVisibility(i == 0 && !extra ? View.GONE : View.VISIBLE);
+            boolean on = i == active;
+            p.setBackgroundResource(on ? R.drawable.pill_selected : 0);
+            p.setTextColor(on ? ACCENT : 0xFFFFFFFF);
+            p.setText(on ? fmt(effective) + "x" : fmt(PILLS[i]));
+        }
+    }
+
+    private static String fmt(float z) {
+        return Math.abs(z - Math.round(z)) < 0.05f ? String.valueOf(Math.round(z)) : String.format(Locale.US, "%.1f", z);
+    }
+
+    // ---- gallery ---------------------------------------------------------------------
+
+    private void loadLastCapture() {
+        io.execute(() -> {
+            // Without media read permission this only sees VCam's own captures, which is what we want.
+            Uri files = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
+            String[] cols = {MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.MEDIA_TYPE};
+            Bundle q = new Bundle();
+            q.putString(ContentResolver.QUERY_ARG_SQL_SELECTION, MediaStore.Files.FileColumns.MEDIA_TYPE + " IN (1,3) AND "
+                    + MediaStore.Files.FileColumns.OWNER_PACKAGE_NAME + "=?");
+            q.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, new String[]{getPackageName()});
+            q.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, MediaStore.Files.FileColumns.DATE_ADDED + " DESC");
+            q.putInt(ContentResolver.QUERY_ARG_LIMIT, 1);
+            try (Cursor c = getContentResolver().query(files, cols, q, null)) {
+                if (c == null || !c.moveToFirst()) return;
+                boolean isVideo = c.getInt(1) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO;
+                Uri base = isVideo ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+                Uri uri = ContentUris.withAppendedId(base, c.getLong(0));
+                String mime = isVideo ? "video/mp4" : "image/jpeg";
+                main.post(() -> onSaved(uri, mime));
+            } catch (Exception ignored) {
+                // No thumbnail is fine.
+            }
+        });
+    }
+
+    private void showThumb(Uri uri) {
+        io.execute(() -> {
+            try {
+                Bitmap b = getContentResolver().loadThumbnail(uri, new Size(192, 192), null);
+                main.post(() -> gallery.setImageBitmap(b));
+            } catch (Exception ignored) {
+            }
+        });
+    }
+
+    private void openLast() {
+        if (lastUri == null || cam.recording) return;
+        Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(lastUri, lastMime)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivity(i);
+        } catch (Exception e) {
+            onMessage("No app to open it");
+        }
+    }
+}
