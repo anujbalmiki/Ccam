@@ -247,10 +247,8 @@ final class Cam {
             mode = m;
             video = m == VIDEO || m == TIMELAPSE;
             if (!video) pip = false;
-            if (m == NIGHT) {
-                front = false;
-                pro.on = false;
-            }
+            if (m == NIGHT) front = false;
+            if (m != PHOTO && m != VIDEO) pro.on = false; // PRO overlays PHOTO or VIDEO only
             if (m != PHOTO) ultraRes = false;
             torch = false;
             zoom = portraitZoom();

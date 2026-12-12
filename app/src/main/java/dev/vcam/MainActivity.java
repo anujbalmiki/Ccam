@@ -54,7 +54,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private SurfaceView preview;
     private Overlay overlay;
     private ImageView torch, stab, grid, pip, shutter, gallery, switchCam;
-    private TextView format, recTime, modeVideo, modePhoto, modePro, modeNight, ultra, hint;
+    private TextView format, recTime, modeVideo, modePhoto, modePro, modeNight, modeMore, ultra, hint;
+    private android.widget.GridLayout morePanel;
     private View zoomBar, fBar;
     private TextView fLabel;
     private ProPanel proPanel;
@@ -119,6 +120,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         modePhoto = findViewById(R.id.modePhoto);
         modePro = findViewById(R.id.modePro);
         modeNight = findViewById(R.id.modeNight);
+        modeMore = findViewById(R.id.modeMore);
+        morePanel = findViewById(R.id.morePanel);
         ultra = findViewById(R.id.ultra);
         hint = findViewById(R.id.hint);
         zoomBar = findViewById(R.id.zoomBar);
@@ -165,12 +168,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             public void onStopTrackingTouch(SeekBar s) {
             }
         });
-        findViewById(R.id.modeLapse).setOnClickListener(v -> setMode(Cam.TIMELAPSE));
-        findViewById(R.id.modeTilt).setOnClickListener(v -> setMode(Cam.TILT));
-        findViewById(R.id.modeLong).setOnClickListener(v -> setMode(Cam.LONG_EXP));
+        modeMore.setOnClickListener(v -> showMore(morePanel.getVisibility() != View.VISIBLE));
+        moreTile("SCAN", R.drawable.ic_scan, () -> startActivity(new Intent(this, ScanActivity.class)));
+        moreTile("PANORAMA", R.drawable.ic_pano, () -> startActivity(new Intent(this, PanoramaActivity.class)));
+        moreTile("TIMELAPSE", R.drawable.ic_lapse, () -> setMode(Cam.TIMELAPSE));
+        moreTile("TILT-SHIFT", R.drawable.ic_tilt, () -> setMode(Cam.TILT));
+        moreTile("LONG\nEXPOSURE", R.drawable.ic_long, () -> setMode(Cam.LONG_EXP));
         if (cam.nightCap == null) modeNight.setVisibility(View.GONE);
         ultra.setOnClickListener(v -> cam.setUltraRes(!cam.ultraRes));
-        findViewById(R.id.modeScan).setOnClickListener(v -> startActivity(new Intent(this, ScanActivity.class)));
         for (int i = 0; i < pills.length; i++) {
             int k = i;
             pills[i].setOnClickListener(v -> tapPill(k));
@@ -237,6 +242,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     @Override
     protected void onResume() {
         super.onResume();
+        loadLastCapture(); // scan and panorama save from their own screens
         orientation.enable();
         if (granted(Manifest.permission.CAMERA)) {
             cam.audio = granted(Manifest.permission.RECORD_AUDIO);
@@ -343,6 +349,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     }
 
     private void setMode(int m) {
+        showMore(false);
         if (cam.recording || cam.mode == m) return;
         zoom = 1f;
         ev = 0;
@@ -353,9 +360,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     /** PRO adds manual controls on top of VIDEO or PHOTO; from NIGHT it goes back to PHOTO with them. */
     private void togglePro() {
         if (cam.recording) return;
-        boolean fromNight = cam.mode == Cam.NIGHT;
-        if (fromNight) setMode(Cam.PHOTO);
-        cam.pro.on = fromNight || !cam.pro.on;
+        // From any other mode, PRO lands in PHOTO with the controls on.
+        boolean other = cam.mode != Cam.PHOTO && cam.mode != Cam.VIDEO;
+        if (other) setMode(Cam.PHOTO);
+        cam.pro.on = other || !cam.pro.on;
         cam.updatePro();
         refresh();
     }
@@ -468,9 +476,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         styleMode(modeNight, night);
         styleMode(findViewById(R.id.modePortrait), cam.mode == Cam.PORTRAIT);
         fBar.setVisibility(cam.mode == Cam.PORTRAIT ? View.VISIBLE : View.GONE);
-        styleMode(findViewById(R.id.modeLapse), cam.mode == Cam.TIMELAPSE);
-        styleMode(findViewById(R.id.modeTilt), cam.mode == Cam.TILT);
-        styleMode(findViewById(R.id.modeLong), cam.mode == Cam.LONG_EXP);
+        // A MORE mode takes the MORE slot's highlight and name, like the stock app.
+        int m = cam.mode;
+        boolean more = m == Cam.TIMELAPSE || m == Cam.TILT || m == Cam.LONG_EXP;
+        styleMode(modeMore, more);
+        modeMore.setText(m == Cam.TIMELAPSE ? "TIMELAPSE" : m == Cam.TILT ? "TILT-SHIFT" : m == Cam.LONG_EXP ? "LONG EXPOSURE" : "MORE");
         fx.refresh();
         Bundle info = cam.info();
         ultra.setVisibility(cam.mode == Cam.PHOTO && info != null && UltraRes.size(info) != null ? View.VISIBLE : View.GONE);
@@ -483,6 +493,38 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
                 : rec ? R.drawable.shutter_stop : R.drawable.shutter_video);
         zoom = cam.zoom;
         refreshZoom();
+    }
+
+    private void showMore(boolean on) {
+        morePanel.setVisibility(on && !cam.recording ? View.VISIBLE : View.GONE);
+    }
+
+    /** A MORE panel tile: round dark icon with a label under it. */
+    private void moreTile(String label, int icon, Runnable action) {
+        float dp = getResources().getDisplayMetrics().density;
+        android.widget.LinearLayout tile = new android.widget.LinearLayout(this);
+        tile.setOrientation(android.widget.LinearLayout.VERTICAL);
+        tile.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
+        tile.setPadding((int) (14 * dp), (int) (8 * dp), (int) (14 * dp), (int) (8 * dp));
+        ImageView i = new ImageView(this);
+        i.setImageResource(icon);
+        i.setBackgroundResource(R.drawable.circle_dark);
+        int pad = (int) (14 * dp);
+        i.setPadding(pad, pad, pad, pad);
+        tile.addView(i, new android.widget.LinearLayout.LayoutParams((int) (56 * dp), (int) (56 * dp)));
+        TextView t = new TextView(this);
+        t.setText(label);
+        t.setTextColor(0xFFFFFFFF);
+        t.setTextSize(11);
+        t.setGravity(android.view.Gravity.CENTER);
+        t.setPadding(0, (int) (6 * dp), 0, 0);
+        tile.addView(t);
+        tile.setContentDescription(label.replace('\n', ' '));
+        tile.setOnClickListener(v -> {
+            showMore(false);
+            action.run();
+        });
+        morePanel.addView(tile);
     }
 
     private void styleMode(TextView t, boolean selected) {
