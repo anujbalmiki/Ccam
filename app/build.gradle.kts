@@ -13,6 +13,7 @@ android {
         targetSdk = 36
         versionCode = 3
         versionName = "0.3"
+        ndk { abiFilters += "arm64-v8a" } // shortcut: arm64 phones only; add ABIs if Ccam ever targets others
     }
 
     buildFeatures {

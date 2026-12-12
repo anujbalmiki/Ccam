@@ -6,7 +6,7 @@
     <uses-feature android:name="android.hardware.camera" />
 
     <application
-        android:label="VCam"
+        android:label="Ccam"
         android:theme="@style/AppTheme">
         <activity
             android:name=".MainActivity"

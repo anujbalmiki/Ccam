@@ -139,7 +139,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback {
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) openCamera();
-        else toast("VCam needs camera access");
+        else toast("Ccam needs camera access");
     }
 
     @Override public void surfaceCreated(SurfaceHolder h) { surfaceReady = true; openCamera(); }
@@ -342,17 +342,17 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback {
         new Thread(() -> saveDocument(r)).start();
     }
 
-    /** Pages go to Pictures/VCam as JPEGs, the PDF to Documents/VCam. */
+    /** Pages go to Pictures/Ccam as JPEGs, the PDF to Documents/Ccam. */
     private void saveDocument(GmsDocumentScanningResult r) {
         String name = "Scan_" + new SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new Date());
         List<GmsDocumentScanningResult.Page> pages = r.getPages() == null ? List.of() : r.getPages();
         try {
             for (int i = 0; i < pages.size(); i++) {
                 store(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), name + "_" + (i + 1) + ".jpg",
-                        "image/jpeg", Environment.DIRECTORY_PICTURES + "/VCam", pages.get(i).getImageUri());
+                        "image/jpeg", Environment.DIRECTORY_PICTURES + "/Ccam", pages.get(i).getImageUri());
             }
             Uri pdf = r.getPdf() == null ? null : store(MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY),
-                    name + ".pdf", "application/pdf", Environment.DIRECTORY_DOCUMENTS + "/VCam", r.getPdf().getUri());
+                    name + ".pdf", "application/pdf", Environment.DIRECTORY_DOCUMENTS + "/Ccam", r.getPdf().getUri());
             runOnUiThread(() -> {
                 hold = true;
                 copyText = null;
@@ -360,7 +360,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback {
                         .putExtra(Intent.EXTRA_STREAM, pdf).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
                 type.setText("Document");
                 text.setText("Saved " + pages.size() + (pages.size() == 1 ? " page" : " pages")
-                        + " to Pictures/VCam" + (pdf == null ? "" : " and PDF to Documents/VCam"));
+                        + " to Pictures/Ccam" + (pdf == null ? "" : " and PDF to Documents/Ccam"));
                 open.setVisibility(View.GONE);
                 connect.setVisibility(View.GONE);
                 copy.setVisibility(View.GONE);

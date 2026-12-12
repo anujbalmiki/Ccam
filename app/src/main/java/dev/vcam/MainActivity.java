@@ -266,7 +266,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             cam.audio = granted(Manifest.permission.RECORD_AUDIO);
             cam.start();
         } else {
-            Toast.makeText(this, "VCam needs camera access", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Ccam needs camera access", Toast.LENGTH_LONG).show();
         }
     }
 

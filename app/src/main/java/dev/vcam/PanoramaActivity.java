@@ -215,7 +215,7 @@ public class PanoramaActivity extends Activity implements SurfaceHolder.Callback
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             bg.post(this::openCamera);
         } else {
-            Toast.makeText(this, "VCam needs camera access", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "Ccam needs camera access", Toast.LENGTH_LONG).show();
             finish();
         }
     }
