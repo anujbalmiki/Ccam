@@ -52,7 +52,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private AspectFrame frame;
     private SurfaceView preview;
     private Overlay overlay;
-    private ImageView torch, stab, grid, shutter, gallery, switchCam;
+    private ImageView torch, stab, grid, pip, shutter, gallery, switchCam;
     private TextView format, recTime, modeVideo, modePhoto;
     private TextView[] pills;
     private View modes;
@@ -106,6 +106,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         torch = findViewById(R.id.torch);
         stab = findViewById(R.id.stab);
         grid = findViewById(R.id.grid);
+        pip = findViewById(R.id.pip);
         format = findViewById(R.id.format);
         recTime = findViewById(R.id.recTime);
         modes = findViewById(R.id.modes);
@@ -115,7 +116,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         gallery = findViewById(R.id.gallery);
         switchCam = findViewById(R.id.switchCam);
         pills = new TextView[]{findViewById(R.id.z0), findViewById(R.id.z1), findViewById(R.id.z2), findViewById(R.id.z3)};
-        rotating = new View[]{torch, stab, grid, format, gallery, switchCam, pills[0], pills[1], pills[2], pills[3]};
+        rotating = new View[]{torch, stab, grid, pip, format, gallery, switchCam, pills[0], pills[1], pills[2], pills[3]};
         gallery.setClipToOutline(true);
 
         cam = new Cam(this, this);
@@ -129,6 +130,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             refresh();
         });
         format.setOnClickListener(v -> cycleFormat());
+        pip.setOnClickListener(v -> cam.setPip(!cam.pip));
         modeVideo.setOnClickListener(v -> setMode(true));
         modePhoto.setOnClickListener(v -> setMode(false));
         for (int i = 0; i < pills.length; i++) {
@@ -136,8 +138,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             pills[i].setOnClickListener(v -> tapPill(k));
         }
         shutter.setOnClickListener(v -> pressShutter());
-        switchCam.setOnClickListener(v -> {
-            if (cam.recording) return;
+        switchCam.setOnClickListener(v -> { // also mid-recording: the clip carries on
             switchCam.animate().rotationBy(180).setDuration(300).start();
             zoom = 1f;
             ev = 0;
@@ -260,7 +261,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     @Override
     public void onPreviewSize(Size s) {
         frame.setRatio((float) s.getWidth() / s.getHeight());
-        preview.getHolder().setFixedSize(s.getWidth(), s.getHeight());
+        preview.getHolder().setFixedSize(s.getHeight(), s.getWidth()); // GL draws it upright portrait
     }
 
     @Override
@@ -326,33 +327,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     }
 
     private void tapPill(int i) {
-        float target = PILLS[i];
-        if (cam.smooth()) { // one camera: glide the zoom, the HAL hands off between lenses
-            if (zoomAnim != null) zoomAnim.cancel();
-            zoomAnim = android.animation.ValueAnimator.ofFloat(zoom, target).setDuration(300);
-            zoomAnim.addUpdateListener(a -> setZoom((float) a.getAnimatedValue()));
-            zoomAnim.start();
-            return;
-        }
-        int lens = !lensPills() ? Cam.MAIN : target < 1 ? Cam.ULTRA : target >= 3 ? Cam.TELE : Cam.MAIN;
-        if (lens != cam.lens) {
-            if (cam.recording) {
-                onMessage("Lenses can't change while recording at 60 fps");
-                return;
-            }
-            ev = 0;
-            cam.setLens(lens);
-        }
-        zoom = target / Cam.LENS_FACTOR[lens];
-        cam.setZoom(zoom);
-        refreshZoom(lens);
+        // Glide the zoom; the engine hands off between lenses (camera 4 at 30 fps, a lens pair at 60).
+        if (zoomAnim != null) zoomAnim.cancel();
+        zoomAnim = android.animation.ValueAnimator.ofFloat(zoom, PILLS[i]).setDuration(300);
+        zoomAnim.addUpdateListener(a -> setZoom((float) a.getAnimatedValue()));
+        zoomAnim.start();
     }
 
     private void setZoom(float z) {
         float[] r = cam.zoomRange();
         zoom = Math.max(r[0], Math.min(r[1], z));
         cam.setZoom(zoom);
-        refreshZoom(cam.lens);
+        refreshZoom();
     }
 
     private void setupGestures() {
@@ -416,17 +402,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         torch.setImageResource(cam.torch ? R.drawable.ic_flash_on : R.drawable.ic_flash_off);
         stab.setImageResource(cam.stab ? R.drawable.ic_stab_on : R.drawable.ic_stab_off);
         grid.setAlpha(overlay.grid ? 1f : 0.5f);
+        pip.setVisibility(vis);
+        pip.setAlpha(cam.pip ? 1f : 0.5f);
         format.setText((cam.uhd ? "4K" : "FHD") + "\n" + cam.fps);
         // Settings that rebuild the session are locked while recording.
         for (View v : new View[]{stab, format}) v.setAlpha(rec ? 0.35f : 1f);
         styleMode(modeVideo, video);
         styleMode(modePhoto, !video);
         modes.setVisibility(rec ? View.INVISIBLE : View.VISIBLE);
-        switchCam.setVisibility(rec ? View.INVISIBLE : View.VISIBLE);
         shutter.setImageResource(!video ? R.drawable.shutter_photo
                 : rec ? R.drawable.shutter_stop : R.drawable.shutter_video);
         zoom = cam.zoom;
-        refreshZoom(cam.lens);
+        refreshZoom();
     }
 
     private void styleMode(TextView t, boolean selected) {
@@ -435,10 +422,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     }
 
     /** Highlight the pill at or below the current zoom; it shows the real zoom, e.g. "1.4x". */
-    private void refreshZoom(int lens) {
+    private void refreshZoom() {
         boolean extra = lensPills();
-        float factor = cam.front || cam.smooth() ? 1f : Cam.LENS_FACTOR[lens];
-        float effective = factor * zoom;
+        float effective = zoom; // the engine's zoom is relative to the main lens
         int active = extra ? 0 : 1;
         for (int i = 0; i < pills.length; i++) {
             if ((extra || i > 0) && effective >= PILLS[i] - 0.05f) active = i;
