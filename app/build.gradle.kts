@@ -30,4 +30,6 @@ dependencies {
     val shizuku = "13.1.5"
     implementation("dev.rikka.shizuku:api:$shizuku")
     implementation("dev.rikka.shizuku:provider:$shizuku")
+    implementation("com.google.zxing:core:3.5.4")
+    implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
 }

@@ -19,6 +19,11 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ScanActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+
         <!-- Lets Shizuku hand VCam its binder; needed for the extra lenses. -->
         <provider
             android:name="rikka.shizuku.ShizukuProvider"
