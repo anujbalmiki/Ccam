@@ -1,4 +1,4 @@
-package dev.vcam;
+package dev.ccam;
 
 import android.content.ContentResolver;
 import android.content.ContentValues;
@@ -498,7 +498,7 @@ final class Cam {
 
     private void open() {
         if (nightCap != null) nightCap.close();
-        if (mode == NIGHT) { // the extension needs camera 0 in VCam's own process: core closes it first
+        if (mode == NIGHT) { // the extension needs camera 0 in Ccam's own process: core closes it first
             closeCamera();
             info = info(backId);
             sensorDeg = info.getInt("sensorDeg");

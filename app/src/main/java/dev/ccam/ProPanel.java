@@ -1,4 +1,4 @@
-package dev.vcam;
+package dev.ccam;
 
 import android.content.res.ColorStateList;
 import android.hardware.camera2.CaptureRequest;

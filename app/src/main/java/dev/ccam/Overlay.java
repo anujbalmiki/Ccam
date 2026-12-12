@@ -1,4 +1,4 @@
-package dev.vcam;
+package dev.ccam;
 
 import android.content.Context;
 import android.graphics.Canvas;

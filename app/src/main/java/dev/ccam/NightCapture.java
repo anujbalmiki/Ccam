@@ -1,4 +1,4 @@
-package dev.vcam;
+package dev.ccam;
 
 import android.content.ContentResolver;
 import android.content.Context;
@@ -24,7 +24,7 @@ import java.nio.ByteBuffer;
 import java.util.List;
 
 /**
- * NIGHT mode: Camera2's night extension on the main camera, opened in VCam's own process (the
+ * NIGHT mode: Camera2's night extension on the main camera, opened in Ccam's own process (the
  * only way Android offers extensions to third-party apps). While it runs, Cam keeps its core's
  * camera closed. Everything runs on Cam's camera thread; nothing here blocks.
  * shortcut: no zoom, tap-to-focus or flash in night mode; add them from
@@ -85,7 +85,7 @@ final class NightCapture {
         return best != null ? best : sizes.get(0);
     }
 
-    @SuppressWarnings("MissingPermission") // VCam holds CAMERA before Cam starts
+    @SuppressWarnings("MissingPermission") // Ccam holds CAMERA before Cam starts
     void start(Surface preview, Handler handler) {
         close();
         h = handler;

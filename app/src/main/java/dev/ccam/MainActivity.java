@@ -1,4 +1,4 @@
-package dev.vcam;
+package dev.ccam;
 
 import android.Manifest;
 import android.app.Activity;
@@ -225,7 +225,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         super.onDestroy();
     }
 
-    /** Connect the Shizuku camera service if Shizuku runs and VCam may use it. Without it: main and selfie only. */
+    /** Connect the Shizuku camera service if Shizuku runs and Ccam may use it. Without it: main and selfie only. */
     private void bindShizuku() {
         if (coreBound || !Shizuku.pingBinder() || Shizuku.isPreV11()) return;
         if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
@@ -558,7 +558,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
 
     private void loadLastCapture() {
         io.execute(() -> {
-            // Without media read permission this only sees VCam's own captures, which is what we want.
+            // Without media read permission this only sees Ccam's own captures, which is what we want.
             Uri files = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);
             String[] cols = {MediaStore.Files.FileColumns._ID, MediaStore.Files.FileColumns.MEDIA_TYPE};
             Bundle q = new Bundle();

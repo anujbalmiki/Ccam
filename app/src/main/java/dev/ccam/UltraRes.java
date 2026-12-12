@@ -1,4 +1,4 @@
-package dev.vcam;
+package dev.ccam;
 
 import android.os.Bundle;
 import android.util.Size;

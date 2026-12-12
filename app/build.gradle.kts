@@ -3,12 +3,12 @@ plugins {
 }
 
 android {
-    namespace = "dev.vcam"
+    namespace = "dev.ccam"
     compileSdk = 37
     compileSdkMinor = 2
 
     defaultConfig {
-        applicationId = "dev.vcam"
+        applicationId = "dev.ccam"
         minSdk = 33
         targetSdk = 36
         versionCode = 3

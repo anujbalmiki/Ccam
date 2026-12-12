@@ -1,4 +1,4 @@
-package dev.vcam;
+package dev.ccam;
 
 import android.graphics.SurfaceTexture;
 import android.opengl.EGL14;

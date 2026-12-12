@@ -1,18 +1,18 @@
-package dev.vcam;
+package dev.ccam;
 
 import android.os.Bundle;
 import android.view.Surface;
-import dev.vcam.ICameraCallback;
+import dev.ccam.ICameraCallback;
 
 /**
- * Camera device control for up to two cameras at once ("slots"). Runs in VCam's process, or as
+ * Camera device control for up to two cameras at once ("slots"). Runs in Ccam's process, or as
  * shell through Shizuku for the hidden lenses.
  */
 interface ICameraCore {
     /** Shizuku calls this when it stops the user service. */
     void destroy() = 16777114;
 
-    /** Characteristics VCam needs for one camera id, or null if this process can't see it. */
+    /** Characteristics Ccam needs for one camera id, or null if this process can't see it. */
     Bundle info(String id) = 1;
 
     /**

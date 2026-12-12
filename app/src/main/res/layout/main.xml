@@ -5,7 +5,7 @@
     android:layout_height="match_parent"
     android:background="#000000">
 
-    <dev.vcam.AspectFrame
+    <dev.ccam.AspectFrame
         android:id="@+id/previewFrame"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
@@ -16,17 +16,17 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
 
-        <dev.vcam.Overlay
+        <dev.ccam.Overlay
             android:id="@+id/overlay"
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
 
-        <dev.vcam.TiltBand
+        <dev.ccam.TiltBand
             android:id="@+id/tiltBand"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:visibility="gone" />
-    </dev.vcam.AspectFrame>
+    </dev.ccam.AspectFrame>
 
     <LinearLayout
         android:id="@+id/topBar"

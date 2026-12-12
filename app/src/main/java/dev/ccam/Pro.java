@@ -1,4 +1,4 @@
-package dev.vcam;
+package dev.ccam;
 
 import android.hardware.camera2.params.RggbChannelVector;
 import android.os.Bundle;

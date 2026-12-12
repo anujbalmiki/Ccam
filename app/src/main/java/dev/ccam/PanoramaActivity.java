@@ -1,4 +1,4 @@
-package dev.vcam;
+package dev.ccam;
 
 import android.Manifest;
 import android.app.Activity;

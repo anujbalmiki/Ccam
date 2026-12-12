@@ -1,4 +1,4 @@
-package dev.vcam;
+package dev.ccam;
 
 import android.view.View;
 import android.widget.TextView;

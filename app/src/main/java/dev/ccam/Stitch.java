@@ -1,4 +1,4 @@
-package dev.vcam;
+package dev.ccam;
 
 import java.util.Arrays;
 

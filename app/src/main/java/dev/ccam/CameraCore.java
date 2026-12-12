@@ -1,4 +1,4 @@
-package dev.vcam;
+package dev.ccam;
 
 import android.content.AttributionSource;
 import android.content.Context;
@@ -35,10 +35,10 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * Owns up to two CameraDevices (slots) and their sessions. One class, two homes:
- * - {@link #local(Context)}: inside VCam, sees the cameras Android gives normal apps (main, selfie).
+ * - {@link #local(Context)}: inside Ccam, sees the cameras Android gives normal apps (main, selfie).
  * - no-arg constructor: Shizuku runs it as the shell user, which holds SYSTEM_CAMERA and can open
  *   the hidden ultrawide and telephoto.
- * Surfaces come from VCam (preview, encoder, JPEG reader); only camera control lives here.
+ * Surfaces come from Ccam (preview, encoder, JPEG reader); only camera control lives here.
  */
 public class CameraCore extends ICameraCore.Stub {
     private static final int SHELL_UID = 2000;
