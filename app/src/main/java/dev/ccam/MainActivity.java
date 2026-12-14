@@ -414,9 +414,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     // ---- engine callbacks (main thread) ----------------------------------------------
 
     @Override
-    public void onPreviewSize(Size s) {
+    public void onPreviewSize(Size s, boolean gl) {
         frame.setRatio((float) s.getWidth() / s.getHeight());
-        preview.getHolder().setFixedSize(s.getHeight(), s.getWidth()); // GL draws it upright portrait
+        // GL draws it upright portrait; a camera writes landscape buffers and the system rotates them.
+        if (gl) preview.getHolder().setFixedSize(s.getHeight(), s.getWidth());
+        else preview.getHolder().setFixedSize(s.getWidth(), s.getHeight());
     }
 
     @Override

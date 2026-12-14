@@ -20,8 +20,8 @@ import java.nio.FloatBuffer;
 import java.util.concurrent.CountDownLatch;
 
 /**
- * GPU stage between the cameras and the screen, and the encoder for selfie and inset clips (back
- * lenses write straight into the encoder, see Cam). Each camera slot streams into its own
+ * GPU stage between the cameras and the screen for night, the lens pair, the inset and selfie clips,
+ * and the encoder for selfie and inset clips (otherwise the camera writes both, see Cam). Each camera slot streams into its own
  * SurfaceTexture; frames of the visible slot pace drawing. The preview is drawn upright portrait;
  * the encoder in the back camera's landscape space, so one orientation hint fits the whole clip,
  * whichever camera is live. That lets cameras change mid-recording, show a picture-in-picture
@@ -48,6 +48,7 @@ final class Gl {
     private EGLContext ctx;
     private EGLConfig cfg;
     private EGLSurface idle, preview = EGL14.EGL_NO_SURFACE, encoder = EGL14.EGL_NO_SURFACE;
+    private Surface win; // the preview window behind `preview`
     private int encoderDeg;
     private long lastTs;
     private final SurfaceTexture[] st = new SurfaceTexture[SLOTS];
@@ -79,6 +80,8 @@ final class Gl {
     /** Preview window, or null when it goes away; blocks so the window is free when this returns. */
     void setPreview(Surface s) {
         run(() -> {
+            if (s == win) return;
+            win = s;
             if (preview != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(dpy, preview);
             preview = s == null ? EGL14.EGL_NO_SURFACE : window(s);
             if (preview != EGL14.EGL_NO_SURFACE && EGL14.eglMakeCurrent(dpy, preview, preview, ctx)) {

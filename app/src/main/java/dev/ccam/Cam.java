@@ -40,11 +40,12 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@link ICameraCore}, either the in-process one or the Shizuku one (which adds the hidden lenses).
  * Camera work runs on one background thread; settings fields are read by the UI.
  *
- * Cameras stream a 1080p preview into {@link Gl}. Video sessions also hold a persistent encoder
- * surface: the shown back lens writes straight into it (GL into a 4K60 encoder managed only about
- * 45 fps), so starting a recording just adds that target to the repeating request (no warm-up
- * jitter). The surface outlives sessions, so cameras can change mid-clip with a short freeze.
- * Selfie and inset clips need compositing: then GL draws the encoder input instead. Up to two
+ * Usually the camera writes the preview window itself (as in the old VCam). Video sessions also hold
+ * a persistent encoder surface: the back lens writes straight into it (GL into a 4K60 encoder
+ * managed only about 45 fps), so starting a recording just adds that target to the repeating
+ * request (no warm-up jitter). The surface outlives sessions, so lenses can change mid-clip with a
+ * short freeze. {@link Gl} draws the window from 1080p streams for night, the lens pair, the inset
+ * and selfie clips, and draws the encoder input for selfie and inset clips. Up to two
  * cameras run at once ("slots"): a lens pair for smooth zoom at 60 fps, or a camera plus a selfie
  * inset. The frame rate is locked (min = max).
  *
@@ -58,7 +59,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 final class Cam {
     interface Listener {
-        void onPreviewSize(Size size);
+        void onPreviewSize(Size size, boolean gl); // gl: GL draws the window, else the camera writes into it
         void onRecording(boolean on);
         void onSaved(Uri uri, String mime);
         void onMessage(String text);
@@ -114,6 +115,10 @@ final class Cam {
     private ICameraCore core;
     private volatile Gl gl;
     private volatile Surface previewSurface; // kept so a restarted GL stage finds the window
+    private volatile int winW, winH; // its buffer size
+    private volatile boolean glView = true; // GL owns the window; else the camera session writes camWin
+    private Surface camWin;
+    private boolean glClip; // the clip in progress is drawn by GL (selfie or inset)
     private final Map<String, Bundle> infos = java.util.Collections.synchronizedMap(new HashMap<>()); // read by the UI too
     // Open slots: camera id, zoom factor relative to the main lens, selfie or not, stream size, streaming.
     private String[] ids = {};
@@ -165,7 +170,7 @@ final class Cam {
     void start() {
         if (thread != null) return;
         gl = new Gl();
-        if (previewSurface != null) gl.setPreview(previewSurface);
+        if (previewSurface != null && glView) gl.setPreview(previewSurface);
         thread = new HandlerThread("cam");
         thread.start();
         bg = new Handler(thread.getLooper());
@@ -236,20 +241,42 @@ final class Cam {
         return b;
     }
 
-    /** The preview window; blocks on the GL thread, so call it from the surface callbacks. */
+    /** The preview window, from surfaceChanged. Never blocks: GL may be waiting on this resizing window (the mode-switch hang). */
     void setSurface(Surface s, int w, int h) {
-        // A resize keeps the window and GL reads its size each frame. Re-binding here would block the
-        // UI thread on a GL thread that may be waiting on this same resizing window: the mode-switch hang.
-        if (s == previewSurface) return;
+        winW = w;
+        winH = h;
         previewSurface = s;
-        Gl g = gl;
-        if (g != null) g.setPreview(s);
+        post(this::windowReady);
     }
 
+    /** From surfaceDestroyed; blocks until GL lets go of the window. */
     void clearSurface() {
         previewSurface = null;
+        post(() -> camWin = null); // the holder reuses its Surface object: a recreated window still needs a new session
         Gl g = gl;
         if (g != null) g.setPreview(null);
+    }
+
+    /** Camera thread: hand a new or resized window to its owner. */
+    private void windowReady() {
+        if (glView) gl.setPreview(previewSurface);
+        else if (opened && mode != NIGHT && previewSurface != camWin) configure(); // configure waits for the camera's size
+    }
+
+    /**
+     * Who draws the window. GL: night, the lens pair, the inset and selfie clips. Otherwise the camera
+     * writes straight into it (the old VCam pipeline): a GL SurfaceTexture preview next to the 4K60
+     * encoder crashed the MediaTek HAL (P2G checkBuffer) about a second into each clip.
+     */
+    private boolean glPreview(Plan p) {
+        return mode == NIGHT || p.ids.length == 2 || video && (recording ? glClip : front);
+    }
+
+    /** One owner at a time: a camera must have let go of the window before this gives it to GL. */
+    private void setGlView(boolean on) {
+        glView = on;
+        camWin = null;
+        gl.setPreview(on ? previewSurface : null); // blocks until EGL lets go
     }
 
     // ---- settings --------------------------------------------------------------------
@@ -273,10 +300,19 @@ final class Cam {
         });
     }
 
-    /** Front/back. Works while recording: the clip shows a short freeze while cameras change. */
+    /**
+     * Front/back. Works while recording a selfie or inset clip (GL-drawn): the clip shows a short freeze.
+     * shortcut: a back-camera clip (the camera writes the encoder) refuses selfie and inset switches;
+     * allow them once GL can take over the encoder and the window mid-clip without crashing the HAL.
+     */
     void switchCamera() {
         post(() -> {
             if (mode == NIGHT) return;
+            if (recording && !glClip) {
+                msg("Stop recording to switch cameras");
+                changed();
+                return;
+            }
             front = !front;
             pro.reset();
             zoom = portraitZoom();
@@ -287,10 +323,15 @@ final class Cam {
         });
     }
 
-    /** Reaction video: the other-facing camera as an inset. Video only; also works while recording. */
+    /** Reaction video: the other-facing camera as an inset. Video only; while recording only in a GL-drawn clip. */
     void setPip(boolean on) {
         post(() -> {
             if (!video || pip == on) return;
+            if (recording && !glClip) {
+                msg("Stop recording to change dual video");
+                changed();
+                return;
+            }
             pip = on;
             reopen();
             changed();
@@ -419,7 +460,8 @@ final class Cam {
             else if (!video) takePhoto();
             else if (recording) {
                 stopRecording();
-                if (!clipSize().equals(encSize)) configure(); // the clip changed camera kind: fit the encoder to the next clip
+                // A GL clip that ended on a back camera: back to the camera-drawn window and its encoder size.
+                if (opened && (glPreview(plan()) != glView || !clipSize().equals(encSize))) reopen();
             } else startRecording();
         });
     }
@@ -528,10 +570,11 @@ final class Cam {
         if (nightCap != null) nightCap.close();
         if (mode == NIGHT) { // the extension needs camera 0 in Ccam's own process: core closes it first
             closeCamera();
+            setGlView(true);
             info = info(backId);
             sensorDeg = info.getInt("sensorDeg");
             Size ps = nightCap.previewSize;
-            main.post(() -> ui.onPreviewSize(ps));
+            main.post(() -> ui.onPreviewSize(ps, true));
             gl.setSources(new boolean[]{false}, -1);
             gl.setVisible(0, false);
             nightCap.start(gl.input(0, ps.getWidth(), ps.getHeight()), bg);
@@ -545,6 +588,14 @@ final class Cam {
                 msg("Camera " + id + " isn't available");
                 return;
             }
+        }
+        boolean g = glPreview(p);
+        if (g != glView) { // the window changes hands: close the cameras first so none holds it
+            try {
+                core.close();
+            } catch (Exception ignored) {
+            }
+            setGlView(g);
         }
         String err;
         try {
@@ -613,13 +664,12 @@ final class Cam {
 
     /**
      * The camera writes straight into the encoder: a back camera without an inset. Otherwise GL
-     * composites the clip (selfie rotation and mirroring, the inset).
-     * shortcut: a clip that starts on the selfie camera or with the inset records at most 1080p, and
-     * a 4K clip that switches to them gets GL-drawn 4K frames (about 45 fps); give the selfie camera
-     * its own direct path if 4K selfie clips matter.
+     * composites the clip (selfie rotation and mirroring, the inset). A clip keeps its kind to the end.
+     * shortcut: selfie and inset clips record at most 1080p; give the selfie camera its own direct
+     * path if 4K selfie clips matter.
      */
     private boolean direct() {
-        return video && !front && pipSlot < 0;
+        return recording ? !glClip : video && !front && pipSlot < 0;
     }
 
     private Size clipSize() {
@@ -662,9 +712,16 @@ final class Cam {
     private void configure() {
         if (!opened) return;
         closeJpeg();
-        Size shown = video ? FHD : pickPreviewSize();
-        main.post(() -> ui.onPreviewSize(shown));
+        boolean g = glView;
+        Size shown = video && g ? FHD : streamSize(0);
+        main.post(() -> ui.onPreviewSize(shown, g));
         encSlot = -1;
+        for (int s = 0; s < ready.length; s++) ready[s] = false;
+        if (!g) { // the camera writes the window: wait until the UI has sized it (windowReady calls back)
+            Surface w = previewSurface;
+            camWin = w != null && winW == shown.getWidth() && winH == shown.getHeight() ? w : null;
+            if (camWin == null) return;
+        }
         String err = video ? prepareEncoder() : null;
         if (err != null) {
             fallback(err);
@@ -691,7 +748,7 @@ final class Cam {
         if (encSlot == s) encSlot = -1;
         Size size = streamSize(s);
         try {
-            Surface in = gl.input(s, size.getWidth(), size.getHeight());
+            Surface in = glView ? gl.input(s, size.getWidth(), size.getHeight()) : camWin;
             Surface[] outs;
             if (mode == LONG_EXP && s == 0) {
                 lx = new LongExposure(LongExposure.pickSize(info.getIntArray("yuvSizes")));
@@ -718,7 +775,7 @@ final class Cam {
         return null;
     }
 
-    /** GL stream size of a slot: video previews (and GL-drawn clips) use 1080p. Photos: a 4:3 preview stream. */
+    /** Preview stream size of a slot (GL input or the window): video 1080p, photos a 4:3 stream. */
     private Size streamSize(int s) {
         if (!video) return pickPreviewSize();
         return largest16x9(info(ids[s]), FHD);
@@ -983,6 +1040,8 @@ final class Cam {
 
     private void startRecording() {
         if (!opened || encoder == null) return;
+        glClip = !direct();
+        if (!glClip && encSlot < 0) return; // session not built yet
         try {
             recUri = insertPending("VID_" + stamp() + ".mp4", "video/mp4",
                     MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));
