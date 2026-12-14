@@ -77,6 +77,7 @@ final class Cam {
     private static final String COMBINED_ID = "4";
     private static final Size FHD = new Size(1920, 1080), UHD = new Size(3840, 2160);
     private static final long SWAP_DELAY_MS = 1000;
+    private static final float NEAR = 0.1f; // lens pair: zoom within 10% of a lens change, Gl measures the other lens
 
     // Settings: written on the camera thread, read anywhere. zoom is relative to the main lens.
     volatile int mode = VIDEO;
@@ -350,6 +351,7 @@ final class Cam {
         post(() -> {
             if (recording) return;
             stab = on;
+            stabOn = stabNow();
             repeat();
             changed();
         });
@@ -516,6 +518,9 @@ final class Cam {
      * stabilization off record fine. Re-test when the phone gets a camera update.
      */
     private volatile boolean warnedWarm;
+    // Stabilization the sessions run with, decided at configure (and by the user): re-deciding it on
+    // every repeat flipped it with the thermal status mid-stream, and each flip made the frame jump.
+    private volatile boolean stabOn;
 
     private boolean stabNow() {
         android.os.PowerManager pm = ctx.getSystemService(android.os.PowerManager.class);
@@ -737,6 +742,7 @@ final class Cam {
     private void configure() {
         if (!opened) return;
         closeJpeg();
+        stabOn = stabNow();
         boolean g = glView;
         Size shown = video && g ? FHD : streamSize(0);
         main.post(() -> ui.onPreviewSize(shown, g));
@@ -827,11 +833,16 @@ final class Cam {
         return v;
     }
 
-    /** Show the streaming lens that fits the zoom. */
+    /** Show the streaming lens that fits the zoom, with Gl's handoff models up to date. */
     private void pickVisible(boolean fade) {
         int v = fitSlot(true);
         Gl g = gl;
-        if (g != null) g.setVisible(v, fade);
+        if (g == null) return;
+        if (ids.length == 2 && pipSlot < 0) {
+            float change = Math.max(factor[0], factor[1]); // the narrower lens takes over at its factor
+            g.setLenses(new float[][]{lensModel(0), lensModel(1)}, Math.abs(zoom / change - 1) < NEAR);
+        }
+        g.setVisible(v, fade);
     }
 
     /**
@@ -898,7 +909,7 @@ final class Cam {
         if (has(i.getIntArray("afModes"), af)) p.putInt("af", af);
         if (video) {
             p.putInt("fps", fps);
-            p.putBoolean("stab", stabNow());
+            p.putBoolean("stab", stabOn);
         } else {
             p.putInt("fps", 30); // the default 5 to 30 fps range made the photo preview stutter indoors
         }
@@ -923,11 +934,40 @@ final class Cam {
             p.putInt("ev", 0);
             return p;
         }
-        float[] r = range(ids[s]);
-        p.putFloat("zoom", Math.max(r[0], Math.min(r[1], zoom / factor[s])));
+        p.putFloat("zoom", slotZoom(s));
         if (focus != null) p.putIntArray("region", focusRegion(i, isFront[s]));
         if (s == fitSlot(true)) pro.apply(p); // manual values belong to the lens on screen
         return p;
+    }
+
+    /** HAL zoom ratio of a slot: the zoom over its lens factor, so both lenses of a pair frame alike where they can. */
+    private float slotZoom(int s) {
+        float[] r = range(ids[s]);
+        return Math.max(r[0], Math.min(r[1], zoom / lensK(s)));
+    }
+
+    /** Lens pair: a slot's lens factor vs the main lens, from the focal lengths when both report them, else nominal. */
+    private float lensK(int s) {
+        Bundle i = info(ids[s]), m = info(backId);
+        float[] c = i.getFloatArray("calib"), cm = m == null ? null : m.getFloatArray("calib");
+        if (ids.length != 2 || pipSlot >= 0 || c == null || cm == null) return factor[s];
+        float k = c[0] / i.getIntArray("activeArray")[0] / (cm[0] / m.getIntArray("activeArray")[0]);
+        return Math.abs(k / factor[s] - 1) < 0.15f ? k : factor[s]; // implausible calibration: nominal
+    }
+
+    /**
+     * Lens pair framing of slot s for Gl's handoff: {magnification vs the main lens at 1x, where the
+     * lens axis lands off the image centre in x, y}, in upright preview units (uv, y up).
+     * shortcut: assumes a 4:3 active array cropped to 16:9 and sensor orientation 90, as in focusRegion.
+     */
+    private float[] lensModel(int s) {
+        float z = slotZoom(s);
+        Bundle i = info(ids[s]);
+        float[] c = i.getFloatArray("calib");
+        if (c == null) return new float[]{z * lensK(s), 0, 0};
+        int[] a = i.getIntArray("activeArray");
+        // Sensor x runs top to bottom of the upright image (uv y is up) and sensor y right to left (uv x).
+        return new float[]{z * lensK(s), -z * (c[2] - a[1] / 2f) / (a[0] * 9 / 16f), -z * (c[1] - a[0] / 2f) / a[0]};
     }
 
     /** Tap point to a metering box in the camera's active array. */
@@ -1067,6 +1107,10 @@ final class Cam {
         if (!opened || encoder == null) return;
         glClip = !direct();
         if (!glClip && encSlot < 0) return; // session not built yet
+        if (stabOn && !stabNow()) { // turned warm since configure: drop it at the clip start, not mid-clip (see stabNow)
+            stabOn = false;
+            repeat();
+        }
         try {
             recUri = insertPending("VID_" + stamp() + ".mp4", "video/mp4",
                     MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));

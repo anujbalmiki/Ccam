@@ -90,6 +90,14 @@ public class CameraCore extends ICameraCore.Stub {
             b.putInt("sensorDeg", c.get(CameraCharacteristics.SENSOR_ORIENTATION));
             Rect a = c.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE);
             b.putIntArray("activeArray", new int[]{a.width(), a.height()});
+            // Lens pair handoff: focal length and principal point in active-array pixels. shortcut: the
+            // poses (LENS_POSE_*) are left out, so lens tilt and parallax come only from Gl's runtime
+            // measurement; use them if handoffs still jump where the measurement fails (flat scenes).
+            float[] k = c.get(CameraCharacteristics.LENS_INTRINSIC_CALIBRATION);
+            Rect pre = c.get(CameraCharacteristics.SENSOR_INFO_PRE_CORRECTION_ACTIVE_ARRAY_SIZE);
+            if (k != null && k.length >= 4 && k[0] > 0 && pre != null) { // k is relative to the pre-correction array
+                b.putFloatArray("calib", new float[]{k[0], k[2] + pre.left - a.left, k[3] + pre.top - a.top});
+            }
             Range<Float> z = c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE);
             b.putFloatArray("zoomRange", z == null ? new float[]{1, 1} : new float[]{z.getLower(), z.getUpper()});
             Range<Integer> ev = c.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE);
