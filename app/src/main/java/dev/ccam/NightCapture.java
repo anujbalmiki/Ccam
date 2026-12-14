@@ -45,7 +45,7 @@ final class NightCapture {
     private CameraDevice device;
     private CameraExtensionSession session;
     private ImageReader reader;
-    private boolean busy;
+    volatile boolean busy; // a night shot is processing; read by the idle pause
     private int exifDeg;
 
     /** Null if this camera has no night extension. */

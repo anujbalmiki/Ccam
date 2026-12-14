@@ -207,4 +207,16 @@
                 android:src="@drawable/ic_switch" />
         </FrameLayout>
     </LinearLayout>
+
+    <!-- Idle pause: the cameras close after a minute without input; any tap or key resumes. -->
+    <TextView
+        android:id="@+id/paused"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#E6000000"
+        android:gravity="center"
+        android:text="Camera paused, tap to resume"
+        android:textColor="#FFFFFF"
+        android:textSize="16sp"
+        android:visibility="gone" />
 </FrameLayout>
