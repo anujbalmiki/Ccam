@@ -55,6 +55,10 @@ public class CameraCore extends ICameraCore.Stub {
     private final CameraCaptureSession[] sessions = new CameraCaptureSession[SLOTS];
     private final Surface[][] outputs = new Surface[SLOTS][];
     private volatile ICameraCallback callback;
+    // endSession: the session being ended and its idle and closed signals (one at a time, under the lock).
+    private static final long END_WAIT_MS = 500;
+    private volatile CameraCaptureSession ending;
+    private volatile CountDownLatch endIdle, endClosed;
 
     /** Shizuku user service entry point: runs as shell. */
     public CameraCore() {
@@ -206,10 +210,7 @@ public class CameraCore extends ICameraCore.Stub {
     public synchronized String configure(int slot, Surface[] outs, Bundle params) {
         CameraDevice device = devices[slot];
         if (device == null) return "no camera in slot " + slot;
-        if (sessions[slot] != null) {
-            sessions[slot].close();
-            sessions[slot] = null;
-        }
+        endSession(slot);
         outputs[slot] = outs;
         try {
             List<OutputConfiguration> configs = new ArrayList<>();
@@ -229,6 +230,16 @@ public class CameraCore extends ICameraCore.Stub {
                 @Override
                 public void onConfigureFailed(CameraCaptureSession s) {
                     ready.countDown();
+                }
+
+                @Override
+                public void onReady(CameraCaptureSession s) {
+                    if (s == ending) endIdle.countDown();
+                }
+
+                @Override
+                public void onClosed(CameraCaptureSession s) {
+                    if (s == ending) endClosed.countDown();
                 }
             });
             // Session parameters (fps range above all) let the HAL pick the right sensor mode up front.
@@ -268,14 +279,39 @@ public class CameraCore extends ICameraCore.Stub {
 
     @Override
     public synchronized void close() {
+        for (int i = 0; i < SLOTS; i++) endSession(i); // all sessions drained before any device goes
         for (int i = 0; i < SLOTS; i++) {
-            if (sessions[i] != null) sessions[i].close();
             if (devices[i] != null) devices[i].close();
-            sessions[i] = null;
             devices[i] = null;
             ids[i] = null;
             outputs[i] = null;
         }
+    }
+
+    /**
+     * Stops a slot's session and waits until its in-flight frames are done (onReady) and it is closed
+     * (onClosed), so the camera lets go of its outputs (the persistent encoder surface above all)
+     * before a device closes or another session takes them. Closing the device with encoder frames
+     * in flight crashed the MediaTek HAL (TPINode, libfeature_vrp) mid-recording.
+     */
+    private void endSession(int slot) {
+        CameraCaptureSession s = sessions[slot];
+        sessions[slot] = null;
+        if (s == null) return;
+        endIdle = new CountDownLatch(1);
+        endClosed = new CountDownLatch(1);
+        ending = s;
+        try {
+            s.stopRepeating();
+            endIdle.await(END_WAIT_MS, TimeUnit.MILLISECONDS);
+        } catch (Exception ignored) { // already closed or its device is gone
+        }
+        s.close();
+        try {
+            endClosed.await(END_WAIT_MS, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException ignored) {
+        }
+        ending = null;
     }
 
     private int slotOf(String id) {

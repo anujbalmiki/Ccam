@@ -524,6 +524,7 @@ final class Cam {
     }
 
     private void open() {
+        detachEncoder();
         if (nightCap != null) nightCap.close();
         if (mode == NIGHT) { // the extension needs camera 0 in Ccam's own process: core closes it first
             closeCamera();
@@ -591,6 +592,17 @@ final class Cam {
         if (!recording) releaseEncoder();
         closeJpeg();
         if (nightCap != null) nightCap.close();
+    }
+
+    /**
+     * Mid-clip camera change: drop the encoder from the repeating request before its session goes.
+     * The core then drains in-flight frames before closing (the HAL crashed on encoder frames in flight).
+     */
+    private void detachEncoder() {
+        int s = encSlot;
+        if (!recording || s < 0) return;
+        encSlot = -1;
+        repeatSlot(s);
     }
 
     private void releaseEncoder() {
@@ -759,6 +771,7 @@ final class Cam {
         // A surface takes one camera at a time: the old lens lets go first, then the shown lens
         // takes it (a clip in progress freezes briefly). Meanwhile the other lens stands in on the
         // preview if it can frame this zoom; otherwise the picture holds briefly.
+        detachEncoder();
         String err = configureSlot(old, false);
         if (err == null) {
             repeatSlot(old);
