@@ -320,6 +320,14 @@ public class CameraCore extends ICameraCore.Stub {
         b.set(CaptureRequest.CONTROL_ZOOM_RATIO, p.getFloat("zoom", 1f));
         b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, p.getInt("ev"));
         b.set(CaptureRequest.FLASH_MODE, p.getBoolean("torch") ? CaptureRequest.FLASH_MODE_TORCH : CaptureRequest.FLASH_MODE_OFF);
+        int flash = p.getInt("flashMode");
+        if (flash != 0 && !p.getBoolean("torch")) {
+            b.set(CaptureRequest.CONTROL_AE_MODE, flash == 1 ? CaptureRequest.CONTROL_AE_MODE_ON_AUTO_FLASH
+                    : CaptureRequest.CONTROL_AE_MODE_ON_ALWAYS_FLASH);
+        }
+        if (p.getBoolean("precapture")) {
+            b.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START);
+        }
         int[] r = p.getIntArray("region"); // left, top, right, bottom in active-array pixels
         if (r != null) {
             MeteringRectangle[] m = {new MeteringRectangle(new Rect(r[0], r[1], r[2], r[3]), MeteringRectangle.METERING_WEIGHT_MAX - 1)};

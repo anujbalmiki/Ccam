@@ -74,6 +74,7 @@ final class Cam {
     volatile int mode = VIDEO;
     volatile boolean video = true; // the mode records video
     volatile boolean front, uhd = true, stab = true, torch, audio, pip, ultraRes;
+    volatile int flash; // photo flash: 0 off, 1 auto, 2 on
     volatile int fps = 60, ev;
     volatile float zoom = 1f;
     private volatile float zoomTarget = 1f;
@@ -104,7 +105,7 @@ final class Cam {
     private ICameraCore core;
     private volatile Gl gl;
     private volatile Surface previewSurface; // kept so a restarted GL stage finds the window
-    private final Map<String, Bundle> infos = new HashMap<>();
+    private final Map<String, Bundle> infos = java.util.Collections.synchronizedMap(new HashMap<>()); // read by the UI too
     // Open slots: camera id, zoom factor relative to the main lens, selfie or not, stream size, streaming.
     private String[] ids = {};
     private float[] factor = {};
@@ -205,6 +206,7 @@ final class Cam {
         if (r != null) {
             core = r;
             extraLenses = info(HIDDEN_IDS[ULTRA]) != null && info(HIDDEN_IDS[TELE]) != null && info(COMBINED_ID) != null;
+            info(backId); // the 50M chip asks about the main camera even while photos use the combined one
         } else {
             if (local == null) local = CameraCore.local(ctx);
             core = local;
@@ -227,6 +229,9 @@ final class Cam {
 
     /** The preview window; blocks on the GL thread, so call it from the surface callbacks. */
     void setSurface(Surface s, int w, int h) {
+        // A resize keeps the window and GL reads its size each frame. Re-binding here would block the
+        // UI thread on a GL thread that may be waiting on this same resizing window: the mode-switch hang.
+        if (s == previewSurface) return;
         previewSurface = s;
         Gl g = gl;
         if (g != null) g.setPreview(s);
@@ -337,7 +342,7 @@ final class Cam {
         post(() -> {
             if (mode != PHOTO || ultraRes == on) return;
             ultraRes = on;
-            configure();
+            reopen();
             changed();
         });
     }
@@ -472,7 +477,7 @@ final class Cam {
         }
         String back = backId;
         float f = 1;
-        if (extraLenses && (!video || fps <= 30)) {
+        if (extraLenses && (!video || fps <= 30) && !(ultraRes && mode == PHOTO)) { // 50M needs the main camera itself
             back = COMBINED_ID;
         } else if (extraLenses && !inset) {
             // 60 fps lens pair. Changing pair reopens both cameras, so keep the open pair while the
@@ -717,6 +722,8 @@ final class Cam {
         if (video) {
             p.putInt("fps", fps);
             p.putBoolean("stab", stab);
+        } else {
+            p.putInt("fps", 30); // the default 5 to 30 fps range made the photo preview stutter indoors
         }
         p.putBoolean("ois", i.getBoolean("ois"));
         p.putFloat("zoom", zoom);
@@ -733,6 +740,7 @@ final class Cam {
         if (af >= 0 && !has(i.getIntArray("afModes"), af)) p.remove("af");
         p.putBoolean("ois", i.getBoolean("ois"));
         p.putBoolean("torch", torch && s == flashSlot());
+        if (!video && flash != 0 && s == flashSlot()) p.putInt("flashMode", flash);
         if (s == pipSlot) {
             p.putFloat("zoom", 1f);
             p.putInt("ev", 0);
@@ -940,6 +948,20 @@ final class Cam {
     }
 
     /** Max-res JPEG stream configured: its captures run in SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION. */
+    /** Photo flash: 0 off, 1 auto, 2 on. */
+    void setFlash(int f) {
+        post(() -> {
+            flash = f;
+            repeat();
+            changed();
+        });
+    }
+
+    boolean ultraAvailable() {
+        Bundle i = infos.get(backId);
+        return i != null && UltraRes.size(i) != null;
+    }
+
     private boolean ultraMaxRes() {
         return ultraRes && mode == PHOTO && UltraRes.size(info) != null && UltraRes.needsMaxRes(info);
     }
@@ -949,6 +971,23 @@ final class Cam {
             if (opened) nightCap.capture(rotation());
             return;
         }
+        if (!opened || jpeg == null) return;
+        if (flash != 0 && flashSlot() == 0) {
+            // Let auto-exposure meter with the pre-flash first. shortcut: fixed wait instead of
+            // watching AE_STATE (capture results don't cross the core's AIDL); add a result callback if shots misfire.
+            Bundle pre = params(0);
+            pre.putBoolean("precapture", true);
+            try {
+                core.capture(0, pre, new int[]{0});
+            } catch (Exception ignored) {
+            }
+            bg.postDelayed(this::stillCapture, 700);
+            return;
+        }
+        stillCapture();
+    }
+
+    private void stillCapture() {
         if (!opened || jpeg == null) return;
         Bundle p = params(0);
         p.putInt("template", CameraDevice.TEMPLATE_STILL_CAPTURE);

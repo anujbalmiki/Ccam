@@ -80,6 +80,9 @@ final class Gl {
         run(() -> {
             if (preview != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(dpy, preview);
             preview = s == null ? EGL14.EGL_NO_SURFACE : window(s);
+            if (preview != EGL14.EGL_NO_SURFACE && EGL14.eglMakeCurrent(dpy, preview, preview, ctx)) {
+                EGL14.eglSwapInterval(dpy, 0); // never wait for the display: it stalled the encoder (45 fps at 4K60)
+            }
             idle();
         });
     }
@@ -209,12 +212,13 @@ final class Gl {
                 fadeFrom = -1;
             }
         }
-        if (preview != EGL14.EGL_NO_SURFACE && draw(preview, false, a)) EGL14.eglSwapBuffers(dpy, preview);
+        // Encoder first: a recorded frame matters more than a preview frame.
         if (encoder != EGL14.EGL_NO_SURFACE && ts > lastTs && draw(encoder, true, a)) {
             EGLExt.eglPresentationTimeANDROID(dpy, encoder, ts);
             EGL14.eglSwapBuffers(dpy, encoder);
             lastTs = ts;
         }
+        if (preview != EGL14.EGL_NO_SURFACE && draw(preview, false, a)) EGL14.eglSwapBuffers(dpy, preview);
     }
 
     private boolean draw(EGLSurface target, boolean enc, float alpha) {

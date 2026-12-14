@@ -54,7 +54,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private SurfaceView preview;
     private Overlay overlay;
     private ImageView torch, stab, grid, pip, shutter, gallery, switchCam;
-    private TextView format, recTime, modeVideo, modePhoto, modePro, modeNight, modeMore, ultra, hint;
+    private TextView format, recTime, modeVideo, modePhoto, modePro, modeNight, modeMore, ultra, hint, timer;
+    private int timerSec, countdown;
     private android.widget.GridLayout morePanel;
     private View zoomBar, fBar;
     private TextView fLabel;
@@ -124,6 +125,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         morePanel = findViewById(R.id.morePanel);
         ultra = findViewById(R.id.ultra);
         hint = findViewById(R.id.hint);
+        timer = findViewById(R.id.timer);
+        timer.setOnClickListener(v -> {
+            timerSec = timerSec == 0 ? 3 : timerSec == 3 ? 10 : 0;
+            refresh();
+        });
         zoomBar = findViewById(R.id.zoomBar);
         fBar = findViewById(R.id.fBar);
         fLabel = findViewById(R.id.fLabel);
@@ -131,14 +137,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         gallery = findViewById(R.id.gallery);
         switchCam = findViewById(R.id.switchCam);
         pills = new TextView[]{findViewById(R.id.z0), findViewById(R.id.z1), findViewById(R.id.z2), findViewById(R.id.z3)};
-        rotating = new View[]{torch, stab, grid, pip, format, gallery, switchCam, pills[0], pills[1], pills[2], pills[3], ultra};
+        rotating = new View[]{torch, stab, grid, pip, format, gallery, switchCam, pills[0], pills[1], pills[2], pills[3], ultra, timer};
         gallery.setClipToOutline(true);
 
         cam = new Cam(this, this);
         fx = new EffectModes(this, cam);
         preview.getHolder().addCallback(this);
 
-        torch.setOnClickListener(v -> cam.setTorch(!cam.torch));
+        torch.setOnClickListener(v -> {
+            if (cam.video) cam.setTorch(!cam.torch);
+            else cam.setFlash((cam.flash + 1) % 3);
+        });
         stab.setOnClickListener(v -> cam.setStab(!cam.stab));
         grid.setOnClickListener(v -> {
             overlay.grid = !overlay.grid;
@@ -146,7 +155,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             refresh();
         });
         format.setOnClickListener(v -> cycleFormat());
-        pip.setOnClickListener(v -> cam.setPip(!cam.pip));
+        pip.setOnClickListener(v -> {
+            cam.setPip(!cam.pip);
+            onMessage(cam.pip ? "Dual video off" : "Dual video: front and back together");
+        });
         modeVideo.setOnClickListener(v -> setMode(Cam.VIDEO));
         modePhoto.setOnClickListener(v -> setMode(Cam.PHOTO));
         proPanel = new ProPanel(findViewById(R.id.proPanel), cam);
@@ -169,6 +181,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             }
         });
         modeMore.setOnClickListener(v -> showMore(morePanel.getVisibility() != View.VISIBLE));
+        moreTile("DUAL\nVIDEO", R.drawable.ic_pip, () -> {
+            setMode(Cam.VIDEO);
+            cam.setPip(true);
+            onMessage("Dual video: front and back together");
+        });
         moreTile("SCAN", R.drawable.ic_scan, () -> startActivity(new Intent(this, ScanActivity.class)));
         moreTile("PANORAMA", R.drawable.ic_pano, () -> startActivity(new Intent(this, PanoramaActivity.class)));
         moreTile("TIMELAPSE", R.drawable.ic_lapse, () -> setMode(Cam.TIMELAPSE));
@@ -345,7 +362,31 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private void pressShutter() {
         shutter.animate().scaleX(0.9f).scaleY(0.9f).setDuration(80)
                 .withEndAction(() -> shutter.animate().scaleX(1f).scaleY(1f).setDuration(80).start()).start();
-        cam.shutter();
+        if (cam.video || timerSec == 0) {
+            cam.shutter();
+            return;
+        }
+        if (countdown > 0) { // a second press cancels the timer
+            countdown = 0;
+            onHint(null);
+            return;
+        }
+        countdown = timerSec;
+        tickTimer();
+    }
+
+    private void tickTimer() {
+        if (countdown <= 0) return;
+        onHint(String.valueOf(countdown));
+        main.postDelayed(() -> {
+            if (countdown <= 0) return;
+            if (--countdown == 0) {
+                onHint(null);
+                cam.shutter();
+            } else {
+                tickTimer();
+            }
+        }, 1000);
     }
 
     private void setMode(int m) {
@@ -458,10 +499,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private void refresh() {
         boolean video = cam.video, rec = cam.recording;
         int vis = video ? View.VISIBLE : View.GONE;
-        torch.setVisibility(vis);
+        torch.setVisibility(cam.mode == Cam.NIGHT ? View.GONE : View.VISIBLE);
         stab.setVisibility(vis);
         format.setVisibility(vis);
-        torch.setImageResource(cam.torch ? R.drawable.ic_flash_on : R.drawable.ic_flash_off);
+        torch.setImageResource(video ? (cam.torch ? R.drawable.ic_flash_on : R.drawable.ic_flash_off)
+                : cam.flash == 1 ? R.drawable.ic_flash_auto : cam.flash == 2 ? R.drawable.ic_flash_on : R.drawable.ic_flash_off);
+        timer.setVisibility(!video && cam.mode != Cam.LONG_EXP ? View.VISIBLE : View.GONE);
+        timer.setText("TIMER\n" + (timerSec == 0 ? "OFF" : timerSec + "s"));
+        timer.setTextColor(timerSec != 0 ? ACCENT : 0xFFFFFFFF);
         stab.setImageResource(cam.stab ? R.drawable.ic_stab_on : R.drawable.ic_stab_off);
         grid.setAlpha(overlay.grid ? 1f : 0.5f);
         pip.setVisibility(vis);
@@ -483,7 +528,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         modeMore.setText(m == Cam.TIMELAPSE ? "TIMELAPSE" : m == Cam.TILT ? "TILT-SHIFT" : m == Cam.LONG_EXP ? "LONG EXPOSURE" : "MORE");
         fx.refresh();
         Bundle info = cam.info();
-        ultra.setVisibility(cam.mode == Cam.PHOTO && info != null && UltraRes.size(info) != null ? View.VISIBLE : View.GONE);
+        ultra.setVisibility(cam.mode == Cam.PHOTO && !cam.front && cam.ultraAvailable() ? View.VISIBLE : View.GONE);
         ultra.setTextColor(cam.ultraRes ? ACCENT : 0xFFFFFFFF);
         zoomBar.setVisibility(night ? View.INVISIBLE : View.VISIBLE);
         proPanel.sync();
