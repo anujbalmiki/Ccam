@@ -50,8 +50,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  *
  * Back camera plan:
  * - 30 fps video and photos with Shizuku: camera 4, which hands off between lenses by zoom.
- * - 60 fps video with Shizuku: two lenses at once, (main, tele) or (ultra, main); the preview
- *   crossfades to the lens that fits the zoom, the clip cuts when the encoder moves to it.
+ * - 60 fps video with Shizuku: one lens by zoom; a lens change reopens (short freeze). With
+ *   {@link #lensPair} (smooth zoom, more power): two lenses at once, (main, tele) or (ultra, main);
+ *   the preview crossfades to the lens that fits the zoom, the clip cuts when the encoder moves to it.
  *   Camera 4 crashes the HAL at 60 fps.
  * - Without Shizuku: the main lens only.
  */
@@ -95,8 +96,10 @@ final class Cam {
     volatile int longStyle = LongExposure.LIGHTEN; // LONG_EXP: LIGHTEN (trails) or AVERAGE (water)
     volatile float fNumber = 2.8f; // PORTRAIT blur strength, applied at save time (Portrait)
     volatile float tiltPos = 0.5f; // TILT band centre, fraction of the preview height (TiltBand)
+    // 60 fps smooth zoom: two back lenses stream at once (about twice the power). Off: one lens by zoom.
+    volatile boolean lensPair;
     private LongExposure lx; // replaces the JPEG reader in LONG_EXP
-    private boolean exposing;
+    private volatile boolean exposing;
 
     private final Context ctx;
     private final ContentResolver cr;
@@ -190,16 +193,14 @@ final class Cam {
         gl = null;
     }
 
-    /** Shizuku service connected (or gone, with null): switch cores and reopen. */
+    /** A capture that must not be cut by the idle pause: long exposure or a night shot. */
+    boolean busy() {
+        return exposing || (nightCap != null && nightCap.busy);
+    }
+
+    /** Shizuku service connected (or gone, with null; Shizuku reports binder death that way too): switch cores and reopen. */
     void setRemote(ICameraCore r) {
         remote = r;
-        if (r != null) {
-            try {
-                r.asBinder().linkToDeath(() -> setRemote(null), 0);
-            } catch (Exception e) {
-                remote = null;
-            }
-        }
         post(() -> {
             if (recording) stopRecording();
             closeCamera();
@@ -364,6 +365,17 @@ final class Cam {
         return info;
     }
 
+    /** Smooth lens zoom at 60 fps on or off; reopens only if that changes the open cameras. */
+    void setLensPair(boolean on) {
+        lensPair = on;
+        post(() -> {
+            if (opened && mode != NIGHT && !Arrays.equals(plan().ids, ids)) {
+                reopen();
+                changed();
+            }
+        });
+    }
+
     /** Coalesced: pinch and pill animations send many values; only the latest reaches the camera. */
     void setZoom(float z) {
         zoomTarget = z;
@@ -489,7 +501,7 @@ final class Cam {
         float f = 1;
         if (extraLenses && (!video || fps <= 30) && !(ultraRes && mode == PHOTO)) { // 50M needs the main camera itself
             back = COMBINED_ID;
-        } else if (extraLenses && !inset) {
+        } else if (extraLenses && !inset && lensPair) {
             // 60 fps lens pair. Changing pair reopens both cameras, so keep the open pair while the
             // zoom stays in its range: (ultra, main) covers 0.5x to 3x, (main, tele) 1x and up.
             boolean ultraPair = ids.length == 2 && HIDDEN_IDS[ULTRA].equals(ids[0]);
@@ -497,7 +509,7 @@ final class Cam {
             return wantUltra
                     ? new Plan(new String[]{HIDDEN_IDS[ULTRA], backId}, new float[]{LENS_FACTOR[ULTRA], 1}, new boolean[2], -1)
                     : new Plan(new String[]{backId, HIDDEN_IDS[TELE]}, new float[]{1, LENS_FACTOR[TELE]}, new boolean[2], -1);
-        } else if (extraLenses) { // 60 fps with an inset: one back lens by zoom (three cameras at once are refused)
+        } else if (extraLenses) { // 60 fps, one back lens by zoom: lens pair off, or an inset (three cameras are refused)
             int l = lensFor(zoom);
             back = lensId(l);
             f = LENS_FACTOR[l];

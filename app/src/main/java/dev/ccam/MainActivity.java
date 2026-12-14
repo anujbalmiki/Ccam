@@ -46,6 +46,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private static final int SHIZUKU_REQUEST = 7;
     // Zoom pills, relative to the main lens. 0.5 needs Shizuku; without it 2 and 3 are digital zoom.
     private static final float[] PILLS = {0.5f, 1f, 2f, 3f};
+    private static final long IDLE_MS = 60_000, BIND_TIMEOUT_MS = 3000;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -70,23 +71,38 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private int ev;
     private float evDrag;
     private long recStart;
-    private boolean askedPermissions, askedShizuku, coreBound;
+    private boolean askedPermissions, askedShizuku, coreBound, bindRetried;
     private OrientationEventListener orientation;
     private EffectModes fx;
+    // Idle pause: no input for IDLE_MS closes the cameras behind the "paused" overlay.
+    private View paused;
+    private TextView smoothZoom;
+    private boolean asleep, swallow;
+    private long lastInput;
+    private final Runnable idleCheck = this::idleCheck;
 
     private Shizuku.UserServiceArgs coreArgs;
     private final ServiceConnection coreConn = new ServiceConnection() {
         @Override
         public void onServiceConnected(ComponentName name, IBinder binder) {
-            if (binder != null && binder.pingBinder()) cam.setRemote(ICameraCore.Stub.asInterface(binder));
+            if (binder == null || !binder.pingBinder()) return; // the bind timeout retries
+            main.removeCallbacks(bindTimeout);
+            bindRetried = false;
+            cam.setRemote(ICameraCore.Stub.asInterface(binder));
         }
 
         @Override
-        public void onServiceDisconnected(ComponentName name) {
+        public void onServiceDisconnected(ComponentName name) { // Shizuku also calls this on binder death
+            coreBound = false; // Shizuku has dropped this binding; a restarted Shizuku may bind afresh
             cam.setRemote(null);
+            rebindShizuku();
         }
     };
-    private final Shizuku.OnBinderReceivedListener shizukuReady = this::bindShizuku;
+    private final Runnable bindTimeout = this::rebindShizuku;
+    private final Shizuku.OnBinderReceivedListener shizukuReady = () -> {
+        bindRetried = false;
+        bindShizuku();
+    };
     private final Shizuku.OnRequestPermissionResultListener shizukuPermission = (code, result) -> {
         if (code == SHIZUKU_REQUEST && result == PackageManager.PERMISSION_GRANTED) bindShizuku();
     };
@@ -191,6 +207,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         moreTile("TIMELAPSE", R.drawable.ic_lapse, () -> setMode(Cam.TIMELAPSE));
         moreTile("TILT-SHIFT", R.drawable.ic_tilt, () -> setMode(Cam.TILT));
         moreTile("LONG\nEXPOSURE", R.drawable.ic_long, () -> setMode(Cam.LONG_EXP));
+        cam.lensPair = getPreferences(MODE_PRIVATE).getBoolean("lensPair", false);
+        smoothZoom = moreTile("SMOOTH\nZOOM", R.drawable.ic_lenses, () -> {
+            boolean on = !cam.lensPair;
+            cam.setLensPair(on);
+            getPreferences(MODE_PRIVATE).edit().putBoolean("lensPair", on).apply();
+            onMessage(on ? "Smooth lens zoom at 60 fps on, uses more power" : "Smooth lens zoom off, saves power");
+            refresh();
+        });
+        ((View) smoothZoom.getParent()).setContentDescription("Smooth lens zoom at 60 fps (uses more power)");
+        paused = findViewById(R.id.paused);
         if (cam.nightCap == null) modeNight.setVisibility(View.GONE);
         ultra.setOnClickListener(v -> cam.setUltraRes(!cam.ultraRes));
         for (int i = 0; i < pills.length; i++) {
@@ -226,7 +252,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
                 .daemon(false)
                 .processNameSuffix("camera")
                 .debuggable(BuildConfig.DEBUG)
-                .version(BuildConfig.VERSION_CODE);
+                // Changes with every install, so Shizuku replaces a service left running from the old APK.
+                .version((int) (new java.io.File(getPackageCodePath()).lastModified() / 1000));
         Shizuku.addRequestPermissionResultListener(shizukuPermission);
         Shizuku.addBinderReceivedListenerSticky(shizukuReady);
 
@@ -238,6 +265,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     protected void onDestroy() {
         Shizuku.removeBinderReceivedListener(shizukuReady);
         Shizuku.removeRequestPermissionResultListener(shizukuPermission);
+        main.removeCallbacksAndMessages(null);
         if (coreBound && Shizuku.pingBinder()) Shizuku.unbindUserService(coreArgs, coreConn, true);
         super.onDestroy();
     }
@@ -254,13 +282,40 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         }
         coreBound = true;
         Shizuku.bindUserService(coreArgs, coreConn);
+        main.postDelayed(bindTimeout, BIND_TIMEOUT_MS);
+    }
+
+    /**
+     * The bind didn't connect in time, or the service died: drop it (remove=true also kills a stale
+     * one, e.g. left over from before an update) and bind again. Once per connect; a second slow
+     * bind is left pending. shortcut: a service that connects and then dies every time rebinds
+     * forever, a few seconds apart; add a retry cap if that ever shows up.
+     */
+    private void rebindShizuku() {
+        main.removeCallbacks(bindTimeout);
+        if (bindRetried) return;
+        bindRetried = true;
+        if (coreBound && Shizuku.pingBinder()) Shizuku.unbindUserService(coreArgs, coreConn, true);
+        coreBound = false;
+        bindShizuku();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
         loadLastCapture(); // scan and panorama save from their own screens
+        wake();
+    }
+
+    /** Back from the idle pause or from the background: camera on, idle timer armed. */
+    private void wake() {
+        asleep = false;
+        paused.setVisibility(View.GONE);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         orientation.enable();
+        lastInput = SystemClock.uptimeMillis();
+        main.removeCallbacks(idleCheck);
+        main.postDelayed(idleCheck, IDLE_MS);
         if (granted(Manifest.permission.CAMERA)) {
             cam.audio = granted(Manifest.permission.RECORD_AUDIO);
             cam.start();
@@ -272,6 +327,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
 
     @Override
     protected void onPause() {
+        main.removeCallbacks(idleCheck);
         orientation.disable();
         cam.stop();
         super.onPause();
@@ -285,6 +341,44 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         } else {
             Toast.makeText(this, "Ccam needs camera access", Toast.LENGTH_LONG).show();
         }
+    }
+
+    /** One check per minute at most; never pauses mid-recording, mid-countdown or mid night/long exposure shot. */
+    private void idleCheck() {
+        long left = lastInput + IDLE_MS - SystemClock.uptimeMillis();
+        if (left > 0 || cam.recording || countdown > 0 || cam.busy()) {
+            main.postDelayed(idleCheck, left > 0 ? left : IDLE_MS);
+            return;
+        }
+        // Portrait blur runs on its own thread after the shot, so closing the camera can't cut it.
+        asleep = true;
+        cam.stop(); // closes every camera, the Shizuku process's too, and the GL stage
+        orientation.disable();
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); // the screen may time out too
+        paused.setVisibility(View.VISIBLE);
+    }
+
+    // Any touch or key counts as use. While paused it only wakes the camera; the rest of that gesture is dropped.
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent e) {
+        int a = e.getActionMasked();
+        if (asleep || swallow) {
+            if (asleep && a == MotionEvent.ACTION_DOWN) wake();
+            swallow = a != MotionEvent.ACTION_UP && a != MotionEvent.ACTION_CANCEL;
+            return true;
+        }
+        lastInput = SystemClock.uptimeMillis();
+        return super.dispatchTouchEvent(e);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        if (asleep) {
+            if (e.getAction() == KeyEvent.ACTION_DOWN) wake();
+            return true;
+        }
+        lastInput = SystemClock.uptimeMillis();
+        return super.dispatchKeyEvent(e);
     }
 
     private boolean granted(String p) {
@@ -536,6 +630,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         modes.setVisibility(rec ? View.INVISIBLE : View.VISIBLE);
         shutter.setImageResource(!video ? R.drawable.shutter_photo
                 : rec ? R.drawable.shutter_stop : R.drawable.shutter_video);
+        smoothZoom.setText(cam.lensPair ? "SMOOTH ZOOM\nON" : "SMOOTH ZOOM\nOFF");
+        smoothZoom.setTextColor(cam.lensPair ? ACCENT : 0xFFFFFFFF);
         zoom = cam.zoom;
         refreshZoom();
     }
@@ -544,8 +640,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         morePanel.setVisibility(on && !cam.recording ? View.VISIBLE : View.GONE);
     }
 
-    /** A MORE panel tile: round dark icon with a label under it. */
-    private void moreTile(String label, int icon, Runnable action) {
+    /** A MORE panel tile: round dark icon with a label under it. Returns the label. */
+    private TextView moreTile(String label, int icon, Runnable action) {
         float dp = getResources().getDisplayMetrics().density;
         android.widget.LinearLayout tile = new android.widget.LinearLayout(this);
         tile.setOrientation(android.widget.LinearLayout.VERTICAL);
@@ -570,6 +666,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             action.run();
         });
         morePanel.addView(tile);
+        return t;
     }
 
     private void styleMode(TextView t, boolean selected) {
