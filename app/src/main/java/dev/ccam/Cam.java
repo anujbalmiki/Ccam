@@ -45,9 +45,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * managed only about 45 fps), so starting a recording just adds that target to the repeating
  * request (no warm-up jitter). The surface outlives sessions, so lenses can change mid-clip with a
  * short freeze. {@link Gl} draws the window from 1080p streams for night, the lens pair, the inset
- * and selfie clips, and draws the encoder input for selfie and inset clips. Up to two
- * cameras run at once ("slots"): a lens pair for smooth zoom at 60 fps, or a camera plus a selfie
- * inset. The frame rate is locked (min = max).
+ * and the selfie camera, and draws the encoder input for selfie and inset clips and for the selfie
+ * stretch of a back clip. Up to two cameras run at once ("slots"): a lens pair for smooth zoom at
+ * 60 fps, or a camera plus a selfie inset. The frame rate is locked (min = max).
  *
  * Back camera plan:
  * - 30 fps video and photos with Shizuku: camera 4, which hands off between lenses by zoom.
@@ -118,7 +118,7 @@ final class Cam {
     private volatile int winW, winH; // its buffer size
     private volatile boolean glView = true; // GL owns the window; else the camera session writes camWin
     private Surface camWin;
-    private boolean glClip; // the clip in progress is drawn by GL (selfie or inset)
+    private boolean glClip; // the clip in progress started as a selfie or inset clip: GL draws all of it
     private final Map<String, Bundle> infos = java.util.Collections.synchronizedMap(new HashMap<>()); // read by the UI too
     // Open slots: camera id, zoom factor relative to the main lens, selfie or not, stream size, streaming.
     private String[] ids = {};
@@ -264,12 +264,12 @@ final class Cam {
     }
 
     /**
-     * Who draws the window. GL: night, the lens pair, the inset and selfie clips. Otherwise the camera
+     * Who draws the window. GL: night, the lens pair, the inset and the selfie camera. Otherwise the camera
      * writes straight into it (the old VCam pipeline): a GL SurfaceTexture preview next to the 4K60
      * encoder crashed the MediaTek HAL (P2G checkBuffer) about a second into each clip.
      */
     private boolean glPreview(Plan p) {
-        return mode == NIGHT || p.ids.length == 2 || video && (recording ? glClip : front);
+        return mode == NIGHT || p.ids.length == 2 || video && (front || recording && glClip);
     }
 
     /** One owner at a time: a camera must have let go of the window before this gives it to GL. */
@@ -301,18 +301,12 @@ final class Cam {
     }
 
     /**
-     * Front/back. Works while recording a selfie or inset clip (GL-drawn): the clip shows a short freeze.
-     * shortcut: a back-camera clip (the camera writes the encoder) refuses selfie and inset switches;
-     * allow them once GL can take over the encoder and the window mid-clip without crashing the HAL.
+     * Front/back, also mid-clip (a short freeze). In a back clip the back camera drains and closes,
+     * then GL draws the selfie camera into the same encoder surface until the back camera returns.
      */
     void switchCamera() {
         post(() -> {
             if (mode == NIGHT) return;
-            if (recording && !glClip) {
-                msg("Stop recording to switch cameras");
-                changed();
-                return;
-            }
             front = !front;
             pro.reset();
             zoom = portraitZoom();
@@ -323,7 +317,10 @@ final class Cam {
         });
     }
 
-    /** Reaction video: the other-facing camera as an inset. Video only; while recording only in a GL-drawn clip. */
+    /**
+     * Reaction video: the other-facing camera as an inset. Video only; while recording only in a clip that started GL-drawn.
+     * shortcut: a back clip refuses the inset mid-clip; route it through GL like the selfie stretch if users ask.
+     */
     void setPip(boolean on) {
         post(() -> {
             if (!video || pip == on) return;
@@ -460,7 +457,7 @@ final class Cam {
             else if (!video) takePhoto();
             else if (recording) {
                 stopRecording();
-                // A GL clip that ended on a back camera: back to the camera-drawn window and its encoder size.
+                // A clip that ended on the other camera: back to that camera's window owner and encoder size.
                 if (opened && (glPreview(plan()) != glView || !clipSize().equals(encSize))) reopen();
             } else startRecording();
         });
@@ -689,12 +686,15 @@ final class Cam {
 
     /**
      * The camera writes straight into the encoder: a back camera without an inset. Otherwise GL
-     * composites the clip (selfie rotation and mirroring, the inset). A clip keeps its kind to the end.
+     * composites the clip (selfie rotation and mirroring, the inset). A clip started GL-drawn stays so;
+     * a back clip hands the encoder to GL while the selfie camera is on and takes it back after.
      * shortcut: selfie and inset clips record at most 1080p; give the selfie camera its own direct
      * path if 4K selfie clips matter.
+     * shortcut: the selfie stretch of a 4K back clip is a 1080p stream upscaled by GL and may run
+     * below 60 fps (GL managed about 45 at 4K60); move it to a direct selfie stream if that shows.
      */
     private boolean direct() {
-        return recording ? !glClip : video && !front && pipSlot < 0;
+        return recording ? !glClip && !front : video && !front && pipSlot < 0;
     }
 
     private Size clipSize() {
