@@ -20,11 +20,12 @@ import java.nio.FloatBuffer;
 import java.util.concurrent.CountDownLatch;
 
 /**
- * GPU stage between the cameras and the screen and encoder. Each camera slot streams into its own
+ * GPU stage between the cameras and the screen, and the encoder for selfie and inset clips (back
+ * lenses write straight into the encoder, see Cam). Each camera slot streams into its own
  * SurfaceTexture; frames of the visible slot pace drawing. The preview is drawn upright portrait;
  * the encoder in the back camera's landscape space, so one orientation hint fits the whole clip,
  * whichever camera is live. That lets cameras change mid-recording, show a picture-in-picture
- * inset, and crossfade between lenses.
+ * inset, and crossfade between lenses in the preview.
  *
  * SurfaceTexture's transform already turns camera frames upright for the phone held in portrait
  * (and mirrors the selfie camera), so the matrices below start from an upright image.

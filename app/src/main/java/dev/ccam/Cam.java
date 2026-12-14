@@ -10,6 +10,7 @@ import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
 import android.media.Image;
 import android.media.ImageReader;
+import android.media.MediaCodec;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Bundle;
@@ -21,8 +22,10 @@ import android.provider.MediaStore;
 import android.util.Size;
 import android.view.Surface;
 
+import java.io.File;
 import java.io.FileDescriptor;
 import java.io.OutputStream;
+import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.text.SimpleDateFormat;
 import java.util.Arrays;
@@ -37,16 +40,19 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * {@link ICameraCore}, either the in-process one or the Shizuku one (which adds the hidden lenses).
  * Camera work runs on one background thread; settings fields are read by the UI.
  *
- * Cameras stream into {@link Gl}, which draws the preview and, while recording, the encoder input.
- * So starting a recording never touches the camera session (no warm-up jitter), and cameras can
- * change mid-clip: the encoder keeps going and the clip only shows a short freeze. Up to two
+ * Cameras stream a 1080p preview into {@link Gl}. Video sessions also hold a persistent encoder
+ * surface: the shown back lens writes straight into it (GL into a 4K60 encoder managed only about
+ * 45 fps), so starting a recording just adds that target to the repeating request (no warm-up
+ * jitter). The surface outlives sessions, so cameras can change mid-clip with a short freeze.
+ * Selfie and inset clips need compositing: then GL draws the encoder input instead. Up to two
  * cameras run at once ("slots"): a lens pair for smooth zoom at 60 fps, or a camera plus a selfie
  * inset. The frame rate is locked (min = max).
  *
  * Back camera plan:
  * - 30 fps video and photos with Shizuku: camera 4, which hands off between lenses by zoom.
- * - 60 fps video with Shizuku: two lenses at once, (main, tele) or (ultra, main); the GL stage
- *   crossfades to the lens that fits the zoom. Camera 4 crashes the HAL at 60 fps.
+ * - 60 fps video with Shizuku: two lenses at once, (main, tele) or (ultra, main); the preview
+ *   crossfades to the lens that fits the zoom, the clip cuts when the encoder moves to it.
+ *   Camera 4 crashes the HAL at 60 fps.
  * - Without Shizuku: the main lens only.
  */
 final class Cam {
@@ -110,17 +116,19 @@ final class Cam {
     private String[] ids = {};
     private float[] factor = {};
     private boolean[] isFront = {};
-    private Size[] sizes = {};
     private boolean[] ready = {};
-    private int pipSlot = -1, big;
+    private int pipSlot = -1, big; // big: the back lens that holds the encoder surface
     private boolean opened;
     private int sensorDeg;
+    private Surface encoder; // persistent encoder input, kept while recording
+    private Size encSize;
+    private int encSlot = -1, recDeg; // slot whose session has the encoder as output 1; phone rotation at clip start
     private MediaRecorder recorder;
     private Uri recUri;
     private ParcelFileDescriptor recPfd;
     private ImageReader jpeg;
     private float[] focus; // last tap, as a fraction of the preview
-    private final Runnable swap = this::swapSizes;
+    private final Runnable swap = this::moveEncoder;
 
     private final ICameraCallback.Stub coreCallback = new ICameraCallback.Stub() {
         @Override
@@ -397,8 +405,10 @@ final class Cam {
         post(() -> {
             if (mode == LONG_EXP) longExposure();
             else if (!video) takePhoto();
-            else if (recording) stopRecording();
-            else startRecording();
+            else if (recording) {
+                stopRecording();
+                if (!clipSize().equals(encSize)) configure(); // the clip changed camera kind: fit the encoder to the next clip
+            } else startRecording();
         });
     }
 
@@ -546,7 +556,6 @@ final class Cam {
         factor = p.factor;
         isFront = p.front;
         pipSlot = p.pip;
-        sizes = new Size[ids.length];
         ready = new boolean[ids.length];
         info = info(ids[0]);
         sensorDeg = info.getInt("sensorDeg");
@@ -566,8 +575,51 @@ final class Cam {
         } catch (Exception ignored) {
         }
         ids = new String[0];
+        encSlot = -1;
+        if (!recording) releaseEncoder();
         closeJpeg();
         if (nightCap != null) nightCap.close();
+    }
+
+    private void releaseEncoder() {
+        if (encoder == null) return;
+        encoder.release();
+        encoder = null;
+    }
+
+    /**
+     * The camera writes straight into the encoder: a back camera without an inset. Otherwise GL
+     * composites the clip (selfie rotation and mirroring, the inset).
+     * shortcut: a clip that starts on the selfie camera or with the inset records at most 1080p, and
+     * a 4K clip that switches to them gets GL-drawn 4K frames (about 45 fps); give the selfie camera
+     * its own direct path if 4K selfie clips matter.
+     */
+    private boolean direct() {
+        return video && !front && pipSlot < 0;
+    }
+
+    private Size clipSize() {
+        return uhd && direct() ? UHD : FHD;
+    }
+
+    /** The persistent encoder surface at the clip size; kept while recording so cameras can change mid-clip. */
+    private String prepareEncoder() {
+        Size want = clipSize();
+        if (encoder != null && (recording || want.equals(encSize))) return null;
+        releaseEncoder();
+        File f = new File(ctx.getCacheDir(), "init.mp4");
+        try (RandomAccessFile raf = new RandomAccessFile(f, "rw")) {
+            encoder = MediaCodec.createPersistentInputSurface();
+            encSize = want;
+            // A throwaway recorder gives the surface its size and format before a camera sees it.
+            newRecorder(false, raf.getFD(), 0).release();
+            return null;
+        } catch (Exception e) {
+            releaseEncoder();
+            return "encoder: " + e.getMessage();
+        } finally {
+            f.delete();
+        }
     }
 
     private void closeJpeg() {
@@ -588,8 +640,19 @@ final class Cam {
         closeJpeg();
         Size shown = video ? FHD : pickPreviewSize();
         main.post(() -> ui.onPreviewSize(shown));
-        for (int s = 0; s < ids.length; s++) {
-            String err = configureSlot(s, streamSize(s));
+        encSlot = -1;
+        String err = video ? prepareEncoder() : null;
+        if (err != null) {
+            fallback(err);
+            return;
+        }
+        // One producer at a time: GL lets go of the encoder before a camera takes it, and takes it
+        // mid-clip once the cameras that held it are closed (openDevices).
+        gl.setEncoder(recording && !direct() ? encoder : null, recDeg);
+        int e = direct() ? big : -1;
+        for (int k = 0; k < ids.length; k++) {
+            int s = e >= 0 ? (e + 1 + k) % ids.length : k; // the encoder's slot last, after the other session let go of it
+            err = configureSlot(s, s == e);
             if (err != null) {
                 fallback(err);
                 return;
@@ -598,9 +661,11 @@ final class Cam {
         repeat();
     }
 
-    private String configureSlot(int s, Size size) {
+    /** enc: the session also writes the encoder surface (output 1), targeted while recording. */
+    private String configureSlot(int s, boolean enc) {
         ready[s] = false;
-        sizes[s] = size;
+        if (encSlot == s) encSlot = -1;
+        Size size = streamSize(s);
         try {
             Surface in = gl.input(s, size.getWidth(), size.getHeight());
             Surface[] outs;
@@ -612,6 +677,8 @@ final class Cam {
                 jpeg = ImageReader.newInstance(js.getWidth(), js.getHeight(), ImageFormat.JPEG, 2);
                 jpeg.setOnImageAvailableListener(this::savePhoto, bg);
                 outs = new Surface[]{in, jpeg.getSurface()};
+            } else if (enc) {
+                outs = new Surface[]{in, encoder};
             } else {
                 outs = new Surface[]{in};
             }
@@ -623,16 +690,14 @@ final class Cam {
             return e.getMessage();
         }
         ready[s] = true;
+        if (enc) encSlot = s;
         return null;
     }
 
-    /**
-     * Stream size of a slot: the shown lens gets the video size, helpers and the inset 1080p (two
-     * 4K60 streams at once drop to about 34 fps). Photos: a 4:3 preview stream.
-     */
+    /** GL stream size of a slot: video previews (and GL-drawn clips) use 1080p. Photos: a 4:3 preview stream. */
     private Size streamSize(int s) {
         if (!video) return pickPreviewSize();
-        return largest16x9(info(ids[s]), uhd && s == big ? UHD : FHD);
+        return largest16x9(info(ids[s]), FHD);
     }
 
     private static Size largest16x9(Bundle i, Size max) {
@@ -663,26 +728,31 @@ final class Cam {
         if (g != null) g.setVisible(v, fade);
     }
 
-    /** 4K at 60 fps: after the zoom settles on the other lens, give that lens the 4K stream. */
+    /**
+     * Lens pair: after the zoom settles on the other lens, move the encoder surface to it.
+     * shortcut: until then (SWAP_DELAY_MS) a clip keeps the old lens, digitally zoomed or held at its
+     * zoom limit; shorten the delay while recording if that shows.
+     */
     private void scheduleSwap() {
         if (bg == null) return;
         bg.removeCallbacks(swap);
-        if (video && uhd && pipSlot < 0 && ids.length == 2) bg.postDelayed(swap, SWAP_DELAY_MS);
+        if (direct() && ids.length == 2) bg.postDelayed(swap, SWAP_DELAY_MS);
     }
 
-    private void swapSizes() {
-        if (!opened || ids.length != 2 || pipSlot >= 0) return;
+    private void moveEncoder() {
+        if (!opened || ids.length != 2 || !direct()) return;
         int target = fitSlot(false);
         if (target == big) return;
         int old = big;
-        // Old 4K lens to 1080p first (it isn't shown), then the shown lens to 4K. Meanwhile the
-        // other lens stands in if it can frame this zoom; otherwise the picture holds briefly.
-        String err = configureSlot(old, largest16x9(info(ids[old]), FHD));
+        // A surface takes one camera at a time: the old lens lets go first, then the shown lens
+        // takes it (a clip in progress freezes briefly). Meanwhile the other lens stands in on the
+        // preview if it can frame this zoom; otherwise the picture holds briefly.
+        String err = configureSlot(old, false);
         if (err == null) {
             repeatSlot(old);
             ready[target] = false;
             pickVisible(false);
-            err = configureSlot(target, largest16x9(info(ids[target]), UHD));
+            err = configureSlot(target, true);
         }
         if (err != null) {
             msg("Lens change failed: " + err);
@@ -784,7 +854,8 @@ final class Cam {
 
     private void repeatSlot(int s) {
         try {
-            String err = core.repeat(s, params(s), s == 0 && exposing ? new int[]{0, 1} : new int[]{0});
+            boolean both = s == encSlot && recording || s == 0 && exposing; // output 1: encoder or long-exposure reader
+            String err = core.repeat(s, params(s), both ? new int[]{0, 1} : new int[]{0});
             if (err != null) msg("Preview failed: " + err);
         } catch (Exception e) {
             msg("Preview failed: " + e.getMessage());
@@ -823,12 +894,8 @@ final class Cam {
         return best != null ? best : new Size(s[0], s[1]);
     }
 
-    private Size videoSize() {
-        return uhd ? UHD : FHD;
-    }
-
     private int bitrate() {
-        if (uhd) return fps == 60 ? 100_000_000 : 60_000_000;
+        if (UHD.equals(encSize)) return fps == 60 ? 100_000_000 : 60_000_000;
         return fps == 60 ? 40_000_000 : 24_000_000;
     }
 
@@ -846,10 +913,9 @@ final class Cam {
             r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
             r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
             r.setOutputFile(fd);
-            Size vs = videoSize();
-            r.setVideoSize(vs.getWidth(), vs.getHeight());
+            r.setVideoSize(encSize.getWidth(), encSize.getHeight());
             r.setVideoFrameRate(lapse ? 30 : fps);
-            // Keeps one frame every timelapse/30 s (by timestamp, so GL-fed frames work too); plays at 30.
+            // Keeps one frame every timelapse/30 s (by timestamp, so camera- and GL-fed frames both work); plays at 30.
             if (lapse) r.setCaptureRate(30.0 / timelapse);
             r.setVideoEncodingBitRate(bitrate());
             r.setVideoEncoder(MediaRecorder.VideoEncoder.HEVC);
@@ -859,8 +925,10 @@ final class Cam {
                 r.setAudioSamplingRate(48000);
                 r.setAudioEncodingBitRate(256_000);
             }
-            // GL draws every camera in the back camera's frame, so one hint covers lens and camera changes.
+            // Back lenses write in their sensor frame (90 degrees on this phone, see focusRegion) and GL
+            // draws every camera in that same frame, so one hint covers lens and camera changes.
             r.setOrientationHint(Gl.hint(deg));
+            r.setInputSurface(encoder);
             r.prepare();
             return r;
         } catch (Exception e) {
@@ -889,17 +957,18 @@ final class Cam {
     }
 
     private void startRecording() {
-        if (!opened) return;
+        if (!opened || encoder == null) return;
         try {
             recUri = insertPending("VID_" + stamp() + ".mp4", "video/mp4",
                     MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));
             recPfd = cr.openFileDescriptor(recUri, "rw");
-            int deg = deviceDeg;
-            recorder = newRecorder(audio, recPfd.getFileDescriptor(), deg);
-            Surface in = recorder.getSurface();
+            recDeg = deviceDeg;
+            recorder = newRecorder(audio, recPfd.getFileDescriptor(), recDeg);
             recorder.start();
-            gl.setEncoder(in, deg); // the cameras are already streaming: no session change, no warm-up
             recording = true;
+            // The cameras are already streaming: no session change, no warm-up.
+            if (encSlot >= 0) repeatSlot(encSlot); // one more target on the same request
+            else gl.setEncoder(encoder, recDeg); // selfie or inset: GL composites the clip
             main.post(() -> ui.onRecording(true));
         } catch (Exception e) {
             if (recorder != null) {
@@ -916,7 +985,9 @@ final class Cam {
 
     private void stopRecording() {
         recording = false;
-        gl.setEncoder(null, 0); // stop feeding the encoder before stopping it
+        // Stop feeding the encoder before stopping it.
+        if (encSlot >= 0) repeatSlot(encSlot);
+        gl.setEncoder(null, 0);
         boolean ok = true;
         try {
             recorder.stop();
