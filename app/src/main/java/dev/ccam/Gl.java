@@ -258,8 +258,18 @@ final class Gl {
         st[slot].getTransformMatrix(stm[slot]);
         hasFrame[slot] = true;
         if (slot != visible) return; // the other slot only updates its texture: one pace, the shown lens's
-        render(st[slot].getTimestamp());
+        render(monotonic(st[slot].getTimestamp()));
         measure();
+    }
+
+    /**
+     * The selfie camera stamps frames with elapsedRealtime (includes deep sleep, hours ahead here), the back
+     * cameras with the monotonic clock the direct encoder path uses. Mixing them in one clip made the muxer
+     * stop the video track at the switch. A stamp more than a second ahead of now must be the realtime clock.
+     */
+    static long monotonic(long ts) {
+        long now = System.nanoTime();
+        return ts - now > 1_000_000_000L ? ts - (android.os.SystemClock.elapsedRealtimeNanos() - now) : ts;
     }
 
     private void render(long ts) {
