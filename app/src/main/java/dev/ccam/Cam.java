@@ -518,10 +518,13 @@ final class Cam {
      * recording once Android reports the phone as warm (thermal status LIGHT or worse); clips with
      * stabilization off record fine. Re-test when the phone gets a camera update.
      */
+    private volatile boolean warnedWarm;
+
     private boolean stabNow() {
         android.os.PowerManager pm = ctx.getSystemService(android.os.PowerManager.class);
         boolean warm = pm != null && pm.getCurrentThermalStatus() >= android.os.PowerManager.THERMAL_STATUS_LIGHT;
-        if (stab && warm) msg("Phone is warm: stabilization paused to keep the camera stable");
+        if (stab && warm && !warnedWarm) msg("Phone is warm: stabilization paused to keep the camera stable");
+        warnedWarm = warm;
         return stab && !warm;
     }
 
