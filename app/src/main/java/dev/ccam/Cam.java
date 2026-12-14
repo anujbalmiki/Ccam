@@ -782,7 +782,7 @@ final class Cam {
         // After a camera switch mid-clip: the next segment's recorder first, then its producer connects.
         if (recording && recorder == null && !startSegment()) stopRecording();
         // One producer at a time: GL lets go of the encoder before a camera takes it.
-        gl.setEncoder(recording && !direct() ? encoder : null, recDeg);
+        gl.setEncoder(recording && !direct() ? encoder : null, recDeg, !glClip); // a back clip's selfie segment joins BT.601 parts
         int e = direct() ? big : -1;
         for (int k = 0; k < ids.length; k++) {
             int s = e >= 0 ? (e + 1 + k) % ids.length : k; // the encoder's slot last, after the other session let go of it

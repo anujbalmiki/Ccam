@@ -52,8 +52,15 @@ final class Gl {
     private static final String VS = "attribute vec4 aPos;\nattribute vec4 aUv;\nuniform mat4 uTex;\n"
             + "varying vec2 v;\nvoid main() { gl_Position = aPos; v = (uTex * aUv).xy; }\n";
     private static final String FS = "#extension GL_OES_EGL_image_external : require\n"
-            + "precision mediump float;\nuniform samplerExternalOES s;\nuniform float uAlpha;\nvarying vec2 v;\n"
-            + "void main() { gl_FragColor = vec4(texture2D(s, v).rgb, uAlpha); }\n";
+            + "precision mediump float;\nuniform samplerExternalOES s;\nuniform float uAlpha;\nuniform mat3 uCol;\nvarying vec2 v;\n"
+            + "void main() { gl_FragColor = vec4(uCol * texture2D(s, v).rgb, uAlpha); }\n";
+    private static final float[] IDENTITY3 = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    /**
+     * Column-major RGB -> RGB that a BT.2020-matrix encode followed by a BT.601 decode turns back into the input.
+     * This encoder tags GL input as BT.2020 but camera input as BT.601; a selfie segment of a back clip is joined
+     * under the back segments' BT.601 headers, so its colours are pre-compensated here.
+     */
+    static final float[] BT2020_AS_601 = {1.03630f, 0.04109f, -0.01846f, -0.03040f, 0.88073f, -0.03624f, -0.00590f, 0.07818f, 1.05470f};
 
     private final HandlerThread thread = new HandlerThread("gl");
     private final Handler h;
@@ -63,13 +70,14 @@ final class Gl {
     private EGLSurface idle, preview = EGL14.EGL_NO_SURFACE, encoder = EGL14.EGL_NO_SURFACE;
     private Surface win; // the preview window behind `preview`
     private int encoderDeg;
+    private float[] encoderCol = IDENTITY3;
     private long lastTs;
     private final SurfaceTexture[] st = new SurfaceTexture[SLOTS];
     private final Surface[] inputs = new Surface[SLOTS];
     private final int[] tex = new int[SLOTS];
     private final float[][] stm = new float[SLOTS][16];
     private final boolean[] hasFrame = new boolean[SLOTS];
-    private int prog, aPos, aUv, uTex, uAlpha;
+    private int prog, aPos, aUv, uTex, uAlpha, uCol;
     private final FloatBuffer pos = floats(8), uv = floats(8);
     private final float[] m = new float[16], mt = new float[16];
 
@@ -115,7 +123,13 @@ final class Gl {
 
     /** Recorder input while recording, or null; deviceDeg is the phone rotation when the clip started. */
     void setEncoder(Surface s, int deviceDeg) {
+        setEncoder(s, deviceDeg, false);
+    }
+
+    /** as601: the clip's other segments come straight from a camera (BT.601 headers), see BT2020_AS_601. */
+    void setEncoder(Surface s, int deviceDeg, boolean as601) {
         run(() -> {
+            encoderCol = as601 ? BT2020_AS_601 : IDENTITY3;
             if (encoder != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(dpy, encoder);
             encoder = s == null ? EGL14.EGL_NO_SURFACE : window(s);
             encoderDeg = deviceDeg;
@@ -220,6 +234,7 @@ final class Gl {
         aUv = GLES20.glGetAttribLocation(prog, "aUv");
         uTex = GLES20.glGetUniformLocation(prog, "uTex");
         uAlpha = GLES20.glGetUniformLocation(prog, "uAlpha");
+        uCol = GLES20.glGetUniformLocation(prog, "uCol");
 
         GLES20.glGenTextures(SLOTS, tex, 0);
         for (int i = 0; i < SLOTS; i++) {
@@ -452,6 +467,7 @@ final class Gl {
         GLES20.glEnableVertexAttribArray(aUv);
         GLES20.glUniformMatrix4fv(uTex, 1, false, mt, 0);
         GLES20.glUniform1f(uAlpha, alpha);
+        GLES20.glUniformMatrix3fv(uCol, 1, false, enc ? encoderCol : IDENTITY3, 0);
         GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4);
     }
 

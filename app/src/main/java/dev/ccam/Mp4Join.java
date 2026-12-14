@@ -112,9 +112,24 @@ final class Mp4Join {
     private static boolean same(MediaFormat a, MediaFormat b) {
         if (a == null || b == null) return a == b;
         for (String k : KEYS) {
-            if (!Objects.equals(value(a, k), value(b, k))) return false;
+            Object x = value(a, k), y = value(b, k);
+            if (!Objects.equals(x, y) && !(x instanceof ByteBuffer && y instanceof ByteBuffer
+                    && colourTagsOnly((ByteBuffer) x, (ByteBuffer) y))) return false;
         }
         return true;
+    }
+
+    /**
+     * Headers that differ only in a few bytes at equal length: on this phone a GL-fed segment differs from a
+     * camera-fed one only in the VUI colour_primaries and matrix_coefficients (8-bit fields), and Gl
+     * pre-compensates the colours. shortcut: a byte count, not a parsed SPS; parse the VUI if another
+     * encoder ever changes a decoding field in so few bytes.
+     */
+    static boolean colourTagsOnly(ByteBuffer a, ByteBuffer b) {
+        if (a.remaining() != b.remaining()) return false;
+        int diff = 0;
+        for (int i = 0; i < a.remaining(); i++) if (a.get(a.position() + i) != b.get(b.position() + i)) diff++;
+        return diff <= 4;
     }
 
     private static Object value(MediaFormat f, String k) {
