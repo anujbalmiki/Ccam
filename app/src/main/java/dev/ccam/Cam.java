@@ -499,8 +499,30 @@ final class Cam {
         main.post(() -> ui.onHint(text));
     }
 
+    private String lastMsg;
+    private long lastMsgAt;
+
     void msg(String text) {
+        long now = android.os.SystemClock.uptimeMillis();
+        synchronized (this) { // a dying camera service repeats its error many times a second
+            if (text.equals(lastMsg) && now - lastMsgAt < 3000) return;
+            lastMsg = text;
+            lastMsgAt = now;
+        }
         main.post(() -> ui.onMessage(text));
+    }
+
+    /**
+     * Stabilization the camera actually gets. shortcut: on this phone the MediaTek camera service
+     * aborts ("[checkBuffer]P1F0 970x546 != ref(1940x1092)") about a second into a stabilized 4K
+     * recording once Android reports the phone as warm (thermal status LIGHT or worse); clips with
+     * stabilization off record fine. Re-test when the phone gets a camera update.
+     */
+    private boolean stabNow() {
+        android.os.PowerManager pm = ctx.getSystemService(android.os.PowerManager.class);
+        boolean warm = pm != null && pm.getCurrentThermalStatus() >= android.os.PowerManager.THERMAL_STATUS_LIGHT;
+        if (stab && warm) msg("Phone is warm: stabilization paused to keep the camera stable");
+        return stab && !warm;
     }
 
     private float[] range(String id) {
@@ -873,7 +895,7 @@ final class Cam {
         if (has(i.getIntArray("afModes"), af)) p.putInt("af", af);
         if (video) {
             p.putInt("fps", fps);
-            p.putBoolean("stab", stab);
+            p.putBoolean("stab", stabNow());
         } else {
             p.putInt("fps", 30); // the default 5 to 30 fps range made the photo preview stutter indoors
         }
