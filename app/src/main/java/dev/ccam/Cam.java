@@ -28,9 +28,11 @@ import java.io.OutputStream;
 import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -46,7 +48,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * request (no warm-up jitter). The surface outlives sessions, so lenses can change mid-clip with a
  * short freeze. {@link Gl} draws the window from 1080p streams for night, the lens pair, the inset
  * and the selfie camera, and draws the encoder input for selfie and inset clips and for the selfie
- * stretch of a back clip. Up to two cameras run at once ("slots"): a lens pair for smooth zoom at
+ * segments of a back clip. Up to two cameras run at once ("slots"): a lens pair for smooth zoom at
  * 60 fps, or a camera plus a selfie inset. The frame rate is locked (min = max).
  *
  * Back camera plan:
@@ -135,6 +137,8 @@ final class Cam {
     private MediaRecorder recorder;
     private Uri recUri;
     private ParcelFileDescriptor recPfd;
+    private final ArrayList<Uri> parts = new ArrayList<>(); // finished segments of the clip in progress
+    private boolean encDirect; // the encoder surface was made for a camera producer, else for GL
     private ImageReader jpeg;
     private float[] focus; // last tap, as a fraction of the preview
     private final Runnable swap = this::moveEncoder;
@@ -302,12 +306,24 @@ final class Cam {
     }
 
     /**
-     * Front/back, also mid-clip (a short freeze). In a back clip the back camera drains and closes,
-     * then GL draws the selfie camera into the same encoder surface until the back camera returns.
+     * Front/back, also mid-clip (a short freeze). A clip started on the selfie camera or with the inset
+     * stays GL-drawn. A back clip changes the encoder's producer (camera or GL), which the codec does
+     * not survive mid-stream, so each switch ends a segment and the next one gets a fresh encoder
+     * surface and recorder (configure); stopping joins them (Mp4Join).
      */
     void switchCamera() {
         post(() -> {
             if (mode == NIGHT) return;
+            if (recording && !glClip) {
+                if (mode == TIMELAPSE) { // shortcut: a segment may hold no frame at time-lapse rates; allow once tested
+                    msg("Stop the time-lapse to switch cameras");
+                    changed();
+                    return;
+                }
+                detachEncoder(); // the back camera stops feeding the segment
+                gl.setEncoder(null, 0); // or GL, on a selfie segment
+                finishSegment();
+            }
             front = !front;
             pro.reset();
             zoom = portraitZoom();
@@ -320,7 +336,7 @@ final class Cam {
 
     /**
      * Reaction video: the other-facing camera as an inset. Video only; while recording only in a clip that started GL-drawn.
-     * shortcut: a back clip refuses the inset mid-clip; route it through GL like the selfie stretch if users ask.
+     * shortcut: a back clip refuses the inset mid-clip; route it through GL like selfie segments if users ask.
      */
     void setPip(boolean on) {
         post(() -> {
@@ -692,10 +708,10 @@ final class Cam {
     /**
      * The camera writes straight into the encoder: a back camera without an inset. Otherwise GL
      * composites the clip (selfie rotation and mirroring, the inset). A clip started GL-drawn stays so;
-     * a back clip hands the encoder to GL while the selfie camera is on and takes it back after.
+     * a back clip records its selfie segments through GL, at the clip's size (see switchCamera).
      * shortcut: selfie and inset clips record at most 1080p; give the selfie camera its own direct
      * path if 4K selfie clips matter.
-     * shortcut: the selfie stretch of a 4K back clip is a 1080p stream upscaled by GL and may run
+     * shortcut: a selfie segment of a 4K back clip is a 1080p stream upscaled by GL and may run
      * below 60 fps (GL managed about 45 at 4K60); move it to a direct selfie stream if that shows.
      */
     private boolean direct() {
@@ -706,15 +722,20 @@ final class Cam {
         return uhd && direct() ? UHD : FHD;
     }
 
-    /** The persistent encoder surface at the clip size; kept while recording so cameras can change mid-clip. */
+    /**
+     * The persistent encoder surface at the clip size; kept while recording so lenses can change mid-clip.
+     * A surface serves one kind of producer (camera or GL): a new kind gets a new surface, made after
+     * the cameras that held the old one are closed (openDevices).
+     */
     private String prepareEncoder() {
-        Size want = clipSize();
-        if (encoder != null && (recording || want.equals(encSize))) return null;
+        Size want = recording ? encSize : clipSize();
+        if (encoder != null && encDirect == direct() && want.equals(encSize)) return null;
         releaseEncoder();
         File f = new File(ctx.getCacheDir(), "init.mp4");
         try (RandomAccessFile raf = new RandomAccessFile(f, "rw")) {
             encoder = MediaCodec.createPersistentInputSurface();
             encSize = want;
+            encDirect = direct();
             // A throwaway recorder gives the surface its size and format before a camera sees it.
             newRecorder(false, raf.getFD(), 0).release();
             return null;
@@ -758,8 +779,9 @@ final class Cam {
             fallback(err);
             return;
         }
-        // One producer at a time: GL lets go of the encoder before a camera takes it, and takes it
-        // mid-clip once the cameras that held it are closed (openDevices).
+        // After a camera switch mid-clip: the next segment's recorder first, then its producer connects.
+        if (recording && recorder == null && !startSegment()) stopRecording();
+        // One producer at a time: GL lets go of the encoder before a camera takes it.
         gl.setEncoder(recording && !direct() ? encoder : null, recDeg);
         int e = direct() ? big : -1;
         for (int k = 0; k < ids.length; k++) {
@@ -1111,18 +1133,24 @@ final class Cam {
             stabOn = false;
             repeat();
         }
+        recDeg = deviceDeg;
+        if (!startSegment()) return;
+        recording = true;
+        // The cameras are already streaming: no session change, no warm-up.
+        if (encSlot >= 0) repeatSlot(encSlot); // one more target on the same request
+        else gl.setEncoder(encoder, recDeg); // selfie or inset: GL composites the clip
+        main.post(() -> ui.onRecording(true));
+    }
+
+    /** A recorder on the encoder surface into a new pending video: the clip, or its next segment. */
+    private boolean startSegment() {
         try {
             recUri = insertPending("VID_" + stamp() + ".mp4", "video/mp4",
                     MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));
             recPfd = cr.openFileDescriptor(recUri, "rw");
-            recDeg = deviceDeg;
             recorder = newRecorder(audio, recPfd.getFileDescriptor(), recDeg);
             recorder.start();
-            recording = true;
-            // The cameras are already streaming: no session change, no warm-up.
-            if (encSlot >= 0) repeatSlot(encSlot); // one more target on the same request
-            else gl.setEncoder(encoder, recDeg); // selfie or inset: GL composites the clip
-            main.post(() -> ui.onRecording(true));
+            return true;
         } catch (Exception e) {
             if (recorder != null) {
                 recorder.release();
@@ -1131,16 +1159,14 @@ final class Cam {
             closePfd();
             if (recUri != null) cr.delete(recUri, null, null);
             recUri = null;
-            recording = false;
             msg("Can't record: " + e.getMessage());
+            return false;
         }
     }
 
-    private void stopRecording() {
-        recording = false;
-        // Stop feeding the encoder before stopping it.
-        if (encSlot >= 0) repeatSlot(encSlot);
-        gl.setEncoder(null, 0);
+    /** Stops the segment's recorder (its feed already stopped) and keeps its file, or deletes an empty one. */
+    private void finishSegment() {
+        if (recorder == null) return; // stopped between a switch and the next segment
         boolean ok = true;
         try {
             recorder.stop();
@@ -1150,16 +1176,70 @@ final class Cam {
         recorder.release();
         recorder = null;
         closePfd();
-        Uri uri = recUri;
+        if (ok) parts.add(recUri);
+        else cr.delete(recUri, null, null);
         recUri = null;
-        if (ok) {
+    }
+
+    private void stopRecording() {
+        recording = false;
+        // Stop feeding the encoder before stopping it.
+        if (encSlot >= 0) repeatSlot(encSlot);
+        gl.setEncoder(null, 0);
+        finishSegment();
+        List<Uri> clip = new ArrayList<>(parts);
+        parts.clear();
+        if (clip.isEmpty()) {
+            msg("Clip too short, not saved");
+        } else if (clip.size() == 1) {
+            Uri uri = clip.get(0);
             publish(uri);
             main.post(() -> ui.onSaved(uri, "video/mp4"));
         } else {
-            cr.delete(uri, null, null);
-            msg("Clip too short, not saved");
+            int deg = Gl.hint(recDeg);
+            Portrait.EXEC.execute(() -> saveJoined(clip, deg)); // seconds for a long 4K clip: off the camera thread
         }
         main.post(() -> ui.onRecording(false));
+    }
+
+    /** Joins a clip's segments into one new video and deletes them; if they don't fit together, publishes them apart. */
+    private void saveJoined(List<Uri> clip, int deg) {
+        Uri out = null;
+        String err = null;
+        ParcelFileDescriptor[] in = new ParcelFileDescriptor[clip.size()];
+        try {
+            FileDescriptor[] fds = new FileDescriptor[in.length];
+            for (int i = 0; i < in.length; i++) {
+                in[i] = cr.openFileDescriptor(clip.get(i), "r");
+                fds[i] = in[i].getFileDescriptor();
+            }
+            out = insertPending("VID_" + stamp() + ".mp4", "video/mp4",
+                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));
+            try (ParcelFileDescriptor o = cr.openFileDescriptor(out, "rw")) {
+                if (!Mp4Join.join(fds, o.getFileDescriptor(), deg)) err = "The camera switch parts don't match, saved as separate clips";
+            }
+        } catch (Exception e) {
+            err = "Couldn't join the clip, saved it in parts: " + e.getMessage();
+        } finally {
+            for (ParcelFileDescriptor p : in) {
+                try {
+                    if (p != null) p.close();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        if (err == null) {
+            publish(out);
+            for (Uri u : clip) cr.delete(u, null, null);
+            Uri saved = out;
+            main.post(() -> ui.onSaved(saved, "video/mp4"));
+            return;
+        }
+        if (out != null) cr.delete(out, null, null);
+        for (Uri u : clip) publish(u);
+        msg(err);
+        Uri last = clip.get(clip.size() - 1);
+        main.post(() -> ui.onSaved(last, "video/mp4"));
     }
 
     private void closePfd() {
