@@ -425,6 +425,12 @@ public class CameraCore extends ICameraCore.Stub {
             b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
             b.set(CaptureRequest.LENS_FOCUS_DISTANCE, p.getFloat("focusDist"));
         }
+        if (p.getBoolean("lock")) {
+            b.set(CaptureRequest.CONTROL_AE_LOCK, true);
+            b.set(CaptureRequest.CONTROL_AWB_LOCK, true);
+            // AUTO without a trigger leaves the lens where continuous AF put it.
+            if (!p.containsKey("focusDist")) b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
+        }
         Bundle v = p.getBundle("vendor"); // vendor tags by name, int32 values; an unknown name throws
         if (v != null) for (String k : v.keySet()) b.set(new CaptureRequest.Key<>(k, int[].class), v.getIntArray(k));
         return b;

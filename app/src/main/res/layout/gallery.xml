@@ -83,89 +83,98 @@
             android:layout_height="wrap_content"
             android:layout_gravity="center" />
 
+
+        <!-- Everything sits at the bottom, in thumb reach: the video controls, then the actions. -->
         <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="64dp"
-            android:background="#80000000"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingStart="8dp">
-
-            <ImageView
-                android:id="@+id/viewerClose"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:background="?android:attr/selectableItemBackgroundBorderless"
-                android:contentDescription="Back to gallery"
-                android:scaleType="center"
-                android:src="@android:drawable/ic_menu_close_clear_cancel"
-                android:tint="#FFFFFF" />
-
-            <TextView android:id="@+id/viewerShare" style="@style/ScanAction" android:text="Share" />
-            <TextView android:id="@+id/viewerOpen" style="@style/ScanAction" android:text="Open in" />
-            <TextView android:id="@+id/viewerDelete" style="@style/ScanAction" android:text="Delete" />
-        </LinearLayout>
-
-        <LinearLayout
-            android:id="@+id/viewerVideoBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom"
-            android:background="#80000000"
+            android:background="#99000000"
             android:orientation="vertical"
-            android:paddingStart="8dp"
-            android:paddingEnd="8dp"
-            android:paddingBottom="12dp">
+            android:paddingBottom="16dp">
 
             <LinearLayout
+                android:id="@+id/viewerVideoBar"
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:layout_height="wrap_content"
+                android:background="#80000000"
+                android:orientation="vertical"
+                android:paddingStart="8dp"
+                android:paddingEnd="8dp"
+                android:paddingBottom="4dp">
 
-                <TextView
-                    android:id="@+id/viewerPlay"
-                    android:layout_width="72dp"
-                    android:layout_height="44dp"
-                    android:background="?android:attr/selectableItemBackground"
-                    android:gravity="center"
-                    android:text="Play"
-                    android:textColor="#FFFFFF"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
 
-                <SeekBar
-                    android:id="@+id/viewerSeek"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:progressTint="#FFA8C7FA"
-                    android:thumbTint="#FFA8C7FA" />
+                    <TextView
+                        android:id="@+id/viewerPlay"
+                        android:layout_width="72dp"
+                        android:layout_height="44dp"
+                        android:background="?android:attr/selectableItemBackground"
+                        android:gravity="center"
+                        android:text="Play"
+                        android:textColor="#FFFFFF"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <SeekBar
+                        android:id="@+id/viewerSeek"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:progressTint="#FFA8C7FA"
+                        android:thumbTint="#FFA8C7FA" />
+                </LinearLayout>
+
+                <view
+                    android:id="@+id/viewerTrim"
+                    class="dev.ccam.GalleryActivity$TrimBar"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:contentDescription="Trim range" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                    <TextView
+                        android:id="@+id/viewerRange"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="2"
+                        android:paddingStart="8dp"
+                        android:textColor="#FFFFFF"
+                        android:textSize="14sp" />
+
+                    <TextView android:id="@+id/viewerSave" style="@style/ScanAction" android:text="Save copy" />
+                </LinearLayout>
             </LinearLayout>
 
-            <view
-                android:id="@+id/viewerTrim"
-                class="dev.ccam.GalleryActivity$TrimBar"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:contentDescription="Trim range" />
-
             <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="48dp"
+                android:layout_height="64dp"
                 android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:orientation="horizontal"
+                android:paddingStart="8dp">
 
-                <TextView
-                    android:id="@+id/viewerRange"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="2"
-                    android:paddingStart="8dp"
-                    android:textColor="#FFFFFF"
-                    android:textSize="14sp" />
+                <ImageView
+                    android:id="@+id/viewerClose"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Back to gallery"
+                    android:scaleType="center"
+                    android:src="@android:drawable/ic_menu_close_clear_cancel"
+                    android:tint="#FFFFFF" />
 
-                <TextView android:id="@+id/viewerSave" style="@style/ScanAction" android:text="Save copy" />
+                <TextView android:id="@+id/viewerShare" style="@style/ScanAction" android:text="Share" />
+                <TextView android:id="@+id/viewerOpen" style="@style/ScanAction" android:text="Open in" />
+                <TextView android:id="@+id/viewerDelete" style="@style/ScanAction" android:text="Delete" />
             </LinearLayout>
         </LinearLayout>
     </FrameLayout>

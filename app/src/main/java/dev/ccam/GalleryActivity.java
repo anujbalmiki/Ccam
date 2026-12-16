@@ -170,17 +170,43 @@ public class GalleryActivity extends Activity {
             }
             showRange();
         };
-        // Swipe sideways in the viewer for the neighbouring capture.
+        // Photos: pinch or double-tap to zoom, drag to pan. Unzoomed, swipe sideways for the neighbouring capture.
+        android.view.ScaleGestureDetector pinch = new android.view.ScaleGestureDetector(this,
+                new android.view.ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                    @Override
+                    public boolean onScale(android.view.ScaleGestureDetector d) {
+                        zoomPhoto(zoom * d.getScaleFactor(), d.getFocusX(), d.getFocusY());
+                        return true;
+                    }
+                });
         GestureDetector swipe = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
+            @Override
+            public boolean onDoubleTap(MotionEvent e) {
+                if (shown == null || shown.video) return false;
+                zoomPhoto(zoom > 1.01f ? 1f : 2.5f, e.getX(), e.getY());
+                return true;
+            }
+
+            @Override
+            public boolean onScroll(MotionEvent a, MotionEvent b, float dx, float dy) {
+                if (zoom <= 1.01f) return false;
+                panPhoto(photo.getTranslationX() - dx, photo.getTranslationY() - dy);
+                return true;
+            }
+
             @Override
             public boolean onFling(MotionEvent a, MotionEvent b, float vx, float vy) {
                 int i = items.indexOf(shown) + (vx < 0 ? 1 : -1);
-                if (Math.abs(vx) < 800 || Math.abs(vx) < 2 * Math.abs(vy) || i < 0 || i >= items.size()) return false;
+                if (zoom > 1.01f || Math.abs(vx) < 800 || Math.abs(vx) < 2 * Math.abs(vy) || i < 0 || i >= items.size()) return false;
                 show(items.get(i));
                 return true;
             }
         });
-        viewer.setOnTouchListener((v, e) -> swipe.onTouchEvent(e) || true);
+        viewer.setOnTouchListener((v, e) -> {
+            if (shown != null && !shown.video) pinch.onTouchEvent(e);
+            if (!pinch.isInProgress()) swipe.onTouchEvent(e);
+            return true;
+        });
         load();
     }
 
@@ -300,7 +326,32 @@ public class GalleryActivity extends Activity {
 
     // ---- viewer ----------------------------------------------------------------------
 
+    private float zoom = 1;
+
+    /** Scales the photo to z (1 to 6), keeping the point under (fx, fy) in place. */
+    private void zoomPhoto(float z, float fx, float fy) {
+        z = Math.max(1f, Math.min(6f, z));
+        float cx = photo.getWidth() / 2f, cy = photo.getHeight() / 2f, k = z / zoom;
+        float tx = fx - cx - (fx - cx - photo.getTranslationX()) * k;
+        float ty = fy - cy - (fy - cy - photo.getTranslationY()) * k;
+        zoom = z;
+        photo.setScaleX(z);
+        photo.setScaleY(z);
+        panPhoto(tx, ty);
+    }
+
+    private void panPhoto(float tx, float ty) {
+        float mx = (zoom - 1) * photo.getWidth() / 2f, my = (zoom - 1) * photo.getHeight() / 2f;
+        photo.setTranslationX(Math.max(-mx, Math.min(mx, tx)));
+        photo.setTranslationY(Math.max(-my, Math.min(my, ty)));
+    }
+
     private void show(Item it) {
+        zoom = 1;
+        photo.setScaleX(1f);
+        photo.setScaleY(1f);
+        photo.setTranslationX(0f);
+        photo.setTranslationY(0f);
         if (shown == null) getOnBackInvokedDispatcher().registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, back);
         shown = it;
         viewer.setVisibility(View.VISIBLE);

@@ -311,6 +311,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             zoom = 1f;
             ev = 0;
             if (!cam.recording) coverPreview();
+            evBase = null;
+            overlay.setLocked(false);
             cam.switchCamera();
             cam.setEv(0);
             refresh();
@@ -583,9 +585,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         }, 1000);
     }
 
+    private Integer evBase; // exposure before the current tap's drag, restored by the next tap
+
+    private void lockFocus(boolean on) {
+        cam.setLock(on);
+        overlay.setLocked(on);
+    }
+
     private void setMode(int m) {
         showMore(false);
         if (cam.recording || cam.mode == m) return;
+        evBase = null;
+        overlay.setLocked(false);
         coverPreview();
         zoom = 1f;
         ev = 0;
@@ -670,17 +681,38 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
 
             @Override
             public boolean onSingleTapUp(MotionEvent e) {
+                if (morePanel.getVisibility() == View.VISIBLE) { // a tap on the preview closes MORE
+                    showMore(false);
+                    return true;
+                }
+                // A new spot starts fresh: drop the lock and any exposure the last drag set.
+                if (evBase != null) cam.setEv(evBase);
+                ev = evBase != null ? evBase : cam.ev; // the PRO panel may have changed it
+                evBase = null;
+                lockFocus(false);
                 cam.focusAt(e.getX() / frame.getWidth(), e.getY() / frame.getHeight());
-                ev = cam.ev; // the PRO panel may have changed it
                 overlay.showFocus(e.getX(), e.getY());
                 evDrag = 0;
                 return true;
             }
 
             @Override
+            public void onLongPress(MotionEvent e) {
+                // Tap, adjust, then hold: lock focus, exposure and white balance where they are.
+                if (morePanel.getVisibility() == View.VISIBLE || scale.isInProgress()) return;
+                if (!overlay.focusVisible()) { // held without a tap first: focus there, lock once it settles
+                    cam.focusAt(e.getX() / frame.getWidth(), e.getY() / frame.getHeight());
+                    overlay.showFocus(e.getX(), e.getY());
+                    main.postDelayed(() -> lockFocus(true), 700);
+                } else lockFocus(true);
+                frame.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS);
+            }
+
+            @Override
             public boolean onScroll(MotionEvent e1, MotionEvent e2, float dx, float dy) {
                 // After a tap, dragging up or down sets exposure, like the stock app's sun slider.
                 if (scale.isInProgress() || !overlay.focusVisible() || Math.abs(dy) < Math.abs(dx)) return false;
+                if (evBase == null) evBase = ev;
                 evDrag += dy;
                 int steps = (int) (evDrag / (16 * dp));
                 if (steps == 0) return true;
@@ -694,8 +726,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
 
             @Override
             public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
-                // Swipe down opens MORE, swipe up closes it (not right after a tap, when dragging sets exposure).
-                if (Math.abs(vy) > 1000 && Math.abs(vy) > 2 * Math.abs(vx) && !overlay.focusVisible() && !cam.recording) {
+                // Swipe down opens MORE, swipe up closes it (not right after a tap, when dragging sets exposure,
+                // unless MORE is open: then a swipe up always closes it).
+                boolean open = morePanel.getVisibility() == View.VISIBLE;
+                if (Math.abs(vy) > 1000 && Math.abs(vy) > 2 * Math.abs(vx) && (open && vy < 0 || !overlay.focusVisible()) && !cam.recording) {
                     showMore(vy > 0);
                     return true;
                 }

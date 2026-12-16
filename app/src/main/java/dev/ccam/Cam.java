@@ -360,6 +360,7 @@ final class Cam {
             torch = false;
             zoom = portraitZoom();
             focus = null;
+            locked = false;
             pro.reset();
             reopen();
             changed();
@@ -398,6 +399,7 @@ final class Cam {
             zoom = portraitZoom();
             torch = false;
             focus = null;
+            locked = false;
             reopen();
             changed();
         });
@@ -565,7 +567,17 @@ final class Cam {
         });
     }
 
-    /** nx, ny: tap position as a fraction of the preview view (portrait). */
+    volatile boolean locked; // AE, AWB and focus held (tap, then hold on the preview)
+
+    void setLock(boolean on) {
+        post(() -> {
+            if (locked == on) return;
+            locked = on;
+            if (opened) repeat();
+        });
+    }
+
+        /** nx, ny: tap position as a fraction of the preview view (portrait). */
     void focusAt(float nx, float ny) {
         post(() -> {
             if (!opened) return;
@@ -1099,6 +1111,7 @@ final class Cam {
         p.putBoolean("ois", i.getBoolean("ois"));
         p.putFloat("zoom", zoom);
         p.putInt("ev", ev);
+        if (locked) p.putBoolean("lock", true);
         p.putBoolean("torch", torch);
         int[] m = mode == SLOWMO ? slow() : null;
         if (m != null) SlowMo.apply(p, m);

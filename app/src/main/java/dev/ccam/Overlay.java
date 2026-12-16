@@ -15,6 +15,7 @@ public class Overlay extends View {
     private float fx, fy;
     private long focusTime = -FOCUS_SHOW_MS;
     private String evText;
+    private boolean locked;
     private final float dp;
     private final Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint ring = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -45,6 +46,11 @@ public class Overlay extends View {
         touch();
     }
 
+    void setLocked(boolean on) {
+        locked = on;
+        invalidate();
+    }
+
     /** True while the focus ring is on screen, so vertical drags adjust exposure. */
     boolean focusVisible() {
         return SystemClock.uptimeMillis() - focusTime < FOCUS_SHOW_MS;
@@ -64,6 +70,10 @@ public class Overlay extends View {
                 c.drawLine(w * i / 3f, 0, w * i / 3f, h, line);
                 c.drawLine(0, h * i / 3f, w, h * i / 3f, line);
             }
+        }
+        if (locked) { // stays up until the next tap
+            String t = "AE/AF LOCK";
+            c.drawText(t, (w - text.measureText(t)) / 2, 28 * dp, text);
         }
         if (focusVisible()) {
             c.drawCircle(fx, fy, 36 * dp, ring);
