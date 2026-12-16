@@ -8,6 +8,8 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
+import android.location.Location;
+import android.location.LocationManager;
 import android.media.Image;
 import android.media.ImageReader;
 import android.media.AudioAttributes;
@@ -163,7 +165,7 @@ final class Cam {
     // Quiet camera sounds: the system's own sound files through Ccam's SoundPool at a fraction of the
     // system volume, so the shooter hears them and the room doesn't (MediaActionSound plays at full level).
     // shortcut: never released, a tiny SoundPool for the app's lifetime; release it if Cam ever gets a destroy().
-    private static final float SOUND_VOLUME = 0.25f;
+    volatile float soundVolume = 0.25f; // Settings: off, low, medium (this) or high
     private final SoundPool sounds = new SoundPool.Builder().setMaxStreams(2).setAudioAttributes(new AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()).build();
@@ -177,7 +179,7 @@ final class Cam {
     }
 
     private void playSound(int id) {
-        if (id != 0) sounds.play(id, SOUND_VOLUME, SOUND_VOLUME, 1, 0, 1f);
+        if (id != 0) sounds.play(id, soundVolume, soundVolume, 1, 0, 1f);
     }
 
     Cam(Context ctx, Listener ui) {
@@ -232,6 +234,34 @@ final class Cam {
         bg = null;
         gl.release();
         gl = null;
+    }
+
+    // Location tags: the latest fix, or null when tagging is off or there is no fix yet.
+    private volatile Location location;
+    private volatile boolean geotag;
+
+    /**
+     * Location tags on or off. On (and allowed): the last known fix at once, a fresh one when it lands.
+     * shortcut: one fix per resume or wake; listen for updates if shots taken on the move get stale spots.
+     */
+    void locate(boolean on) {
+        location = null;
+        geotag = on && ctx.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+                == android.content.pm.PackageManager.PERMISSION_GRANTED; // fine access comes with coarse
+        if (!geotag) return;
+        LocationManager lm = ctx.getSystemService(LocationManager.class);
+        try {
+            for (String p : lm.getProviders(true)) {
+                Location l = lm.getLastKnownLocation(p);
+                if (l != null && (location == null || l.getTime() > location.getTime())) location = l;
+            }
+            String p = lm.hasProvider(LocationManager.FUSED_PROVIDER) ? LocationManager.FUSED_PROVIDER : LocationManager.GPS_PROVIDER;
+            lm.getCurrentLocation(p, null, ctx.getMainExecutor(), l -> {
+                if (l != null && geotag) location = l;
+            });
+        } catch (Exception e) { // permission revoked meanwhile, or the provider is gone: no tags
+            Log.i("Ccam", "No location: " + e);
+        }
     }
 
     /** A capture that must not be cut by the idle pause: long exposure or a night shot. */
@@ -1253,6 +1283,8 @@ final class Cam {
             // Back lenses write in their sensor frame (90 degrees on this phone, see focusRegion) and GL
             // draws every camera in that same frame, so one hint covers lens and camera changes.
             r.setOrientationHint(Gl.hint(deg));
+            Location l = location;
+            if (l != null) r.setLocation((float) l.getLatitude(), (float) l.getLongitude());
             r.setInputSurface(encoder);
             r.prepare();
             return r;
@@ -1505,6 +1537,8 @@ final class Cam {
                 try (OutputStream os = cr.openOutputStream(uri)) {
                     os.write(out);
                 }
+                Location l = location;
+                if (l != null) NightCapture.setExif(cr, uri, -1, l);
                 publish(uri);
                 Uri saved = uri;
                 main.post(() -> ui.onSaved(saved, "image/jpeg"));
@@ -1544,7 +1578,8 @@ final class Cam {
             try (OutputStream os = cr.openOutputStream(uri)) {
                 os.write(bytes);
             }
-            if (exifDeg >= 0) NightCapture.setExifRotation(cr, uri, exifDeg);
+            Location l = location; // normal, tilt-shift, long exposure and night shots all save here
+            if (exifDeg >= 0 || l != null) NightCapture.setExif(cr, uri, exifDeg, l);
             publish(uri);
             Uri saved = uri;
             main.post(() -> ui.onSaved(saved, "image/jpeg"));

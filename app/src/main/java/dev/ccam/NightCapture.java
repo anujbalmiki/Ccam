@@ -11,6 +11,7 @@ import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.ExtensionSessionConfiguration;
 import android.hardware.camera2.params.OutputConfiguration;
+import android.location.Location;
 import android.media.ExifInterface;
 import android.media.Image;
 import android.media.ImageReader;
@@ -225,7 +226,8 @@ final class NightCapture {
     }
 
     /** For extensions that ignore JPEG_ORIENTATION: rotate through EXIF instead. */
-    static void setExifRotation(ContentResolver cr, Uri uri, int deg) throws Exception {
+    /** Writes EXIF rotation (deg -1: leave it) and GPS position (loc null: none) into a saved JPEG. */
+    static void setExif(ContentResolver cr, Uri uri, int deg, Location loc) throws Exception {
         int o = switch (deg) {
             case 90 -> ExifInterface.ORIENTATION_ROTATE_90;
             case 180 -> ExifInterface.ORIENTATION_ROTATE_180;
@@ -234,8 +236,20 @@ final class NightCapture {
         };
         try (ParcelFileDescriptor pfd = cr.openFileDescriptor(uri, "rw")) {
             ExifInterface exif = new ExifInterface(pfd.getFileDescriptor());
-            exif.setAttribute(ExifInterface.TAG_ORIENTATION, String.valueOf(o));
+            if (deg >= 0) exif.setAttribute(ExifInterface.TAG_ORIENTATION, String.valueOf(o));
+            if (loc != null) { // the framework ExifInterface has no setter for these: degrees/minutes/seconds rationals
+                exif.setAttribute(ExifInterface.TAG_GPS_LATITUDE, dms(loc.getLatitude()));
+                exif.setAttribute(ExifInterface.TAG_GPS_LATITUDE_REF, loc.getLatitude() < 0 ? "S" : "N");
+                exif.setAttribute(ExifInterface.TAG_GPS_LONGITUDE, dms(loc.getLongitude()));
+                exif.setAttribute(ExifInterface.TAG_GPS_LONGITUDE_REF, loc.getLongitude() < 0 ? "W" : "E");
+            }
             exif.saveAttributes();
         }
+    }
+
+    /** EXIF GPS coordinate: |deg| as "d/1,m/1,s*1000/1000" (the sign goes in the REF tag). */
+    static String dms(double deg) {
+        long ms = Math.round(Math.abs(deg) * 3_600_000); // milliseconds of arc
+        return ms / 3_600_000 + "/1," + ms / 60_000 % 60 + "/1," + ms % 60_000 + "/1000";
     }
 }
