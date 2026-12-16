@@ -13,6 +13,7 @@ import android.media.ImageReader;
 import android.media.AudioAttributes;
 import android.media.SoundPool;
 import android.media.MediaCodec;
+import android.media.MediaCodecInfo;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Bundle;
@@ -104,6 +105,10 @@ final class Cam {
     volatile float tiltPos = 0.5f; // TILT band centre, fraction of the preview height (TiltBand)
     // 60 fps smooth zoom: two back lenses stream at once (about twice the power). Off: one lens by zoom.
     volatile boolean lensPair;
+    // 10-bit HLG video, back camera direct path only (GL draws 8-bit). encHdr: the encoder surface and recorders are Main10 HLG.
+    volatile boolean hdr;
+    private boolean encHdr, hdrFailed;
+    private String hdrNote; // last "recording SDR" reason shown
     private LongExposure lx; // replaces the JPEG reader in LONG_EXP
     private volatile boolean exposing;
 
@@ -337,8 +342,11 @@ final class Cam {
         post(() -> {
             if (mode == NIGHT) return;
             if (recording && !glClip) {
-                if (mode == TIMELAPSE) { // shortcut: a segment may hold no frame at time-lapse rates; allow once tested
-                    msg("Stop the time-lapse to switch cameras");
+                // shortcut: a segment may hold no frame at time-lapse rates; allow once tested.
+                // shortcut: an HDR clip refuses the selfie camera (GL records 8-bit SDR, which can't join a
+                // Main10 clip); end the HDR clip and go on in SDR if users want to switch mid-clip.
+                if (mode == TIMELAPSE || encHdr) {
+                    msg(encHdr ? "Stop the HDR clip to switch cameras" : "Stop the time-lapse to switch cameras");
                     changed();
                     return;
                 }
@@ -379,6 +387,7 @@ final class Cam {
             if (recording) return;
             this.uhd = uhd;
             this.fps = fps;
+            hdrFailed = false; // HDR may work at the new format
             pro.reset();
             reopen();
             changed();
@@ -455,6 +464,19 @@ final class Cam {
         });
     }
 
+    /** HDR video on or off; rebuilds the video session. */
+    void setHdr(boolean on) {
+        hdr = on;
+        post(() -> {
+            hdrFailed = false;
+            hdrNote = null;
+            if (opened && video && !recording) {
+                reopen();
+                changed();
+            }
+        });
+    }
+
     /** Coalesced: pinch and pill animations send many values; only the latest reaches the camera. */
     void setZoom(float z) {
         zoomTarget = z;
@@ -507,7 +529,7 @@ final class Cam {
     /** Zoom range relative to the main lens. */
     float[] zoomRange() {
         if (front || !extraLenses) return range(front ? frontId : backId);
-        if (!video || fps <= 30) return range(COMBINED_ID);
+        if (combined()) return range(COMBINED_ID);
         return new float[]{LENS_FACTOR[ULTRA], LENS_FACTOR[TELE] * range(HIDDEN_IDS[TELE])[1]};
     }
 
@@ -580,6 +602,16 @@ final class Cam {
         }
     }
 
+    /** Camera 4 serves photos and 30 fps video, but not an HDR clip if it lacks HLG (then one lens by zoom). */
+    private boolean combined() {
+        return !video || fps <= 30 && !(hdr && !hlg(COMBINED_ID));
+    }
+
+    private boolean hlg(String id) {
+        Bundle i = info(id);
+        return i != null && i.getBoolean("hlg");
+    }
+
     private Plan plan() {
         boolean inset = pip && video;
         if (front) {
@@ -588,7 +620,7 @@ final class Cam {
         }
         String back = backId;
         float f = 1;
-        if (extraLenses && (!video || fps <= 30) && !(ultraRes && mode == PHOTO)) { // 50M needs the main camera itself
+        if (extraLenses && combined() && !(ultraRes && mode == PHOTO)) { // 50M needs the main camera itself
             back = COMBINED_ID;
         } else if (extraLenses && !inset && lensPair) {
             // 60 fps lens pair. Changing pair reopens both cameras, so keep the open pair while the
@@ -748,22 +780,45 @@ final class Cam {
      */
     private String prepareEncoder() {
         Size want = recording ? encSize : clipSize();
-        if (encoder != null && encDirect == direct() && want.equals(encSize)) return null;
+        boolean h = recording ? encHdr : hdrClip(want);
+        if (encoder != null && encDirect == direct() && want.equals(encSize) && encHdr == h) return null;
         releaseEncoder();
         File f = new File(ctx.getCacheDir(), "init.mp4");
         try (RandomAccessFile raf = new RandomAccessFile(f, "rw")) {
             encoder = MediaCodec.createPersistentInputSurface();
             encSize = want;
             encDirect = direct();
+            encHdr = h;
             // A throwaway recorder gives the surface its size and format before a camera sees it.
             newRecorder(false, raf.getFD(), 0).release();
             return null;
         } catch (Exception e) {
             releaseEncoder();
+            if (h && !recording) { // the encoder refused Main10 after all: SDR until HDR is toggled
+                hdrFailed = true;
+                return prepareEncoder();
+            }
             return "encoder: " + e.getMessage();
         } finally {
             f.delete();
         }
+    }
+
+    /**
+     * Whether the next clip records 10-bit HLG: HDR on, a back camera writing the encoder directly
+     * (GL renders 8-bit) with HLG10, and a Main10 encoder for the size and rate. Says once why not.
+     */
+    private boolean hdrClip(Size size) {
+        if (!hdr) return false;
+        String why = null;
+        if (!direct() || ids.length != 1) why = "HDR needs the back camera alone (no selfie, dual video or smooth zoom), recording SDR";
+        else if (!hlg(ids[0])) why = "HDR isn't available on this lens, recording SDR";
+        else if (hdrFailed || Hdr.main10Level(size.getWidth(), size.getHeight(), mode == TIMELAPSE ? 30 : fps) < 0) {
+            why = "This phone can't record HDR at this format, recording SDR";
+        }
+        if (why != null && !why.equals(hdrNote)) msg(why);
+        hdrNote = why;
+        return why == null;
     }
 
     private void closeJpeg() {
@@ -836,6 +891,7 @@ final class Cam {
             }
             Bundle p = params(s);
             if (!video && s == 0 && ultraMaxRes()) p.putIntArray("maxResOutputs", new int[]{1});
+            if (enc && encHdr) p.putBoolean("hlg10", true); // preview and encoder outputs in 10-bit HLG
             String err = core.configure(s, outs, p);
             if (err != null) return err;
         } catch (Exception e) {
@@ -924,7 +980,9 @@ final class Cam {
 
     /** Drop the inset, then 60 fps, then 4K until the sessions work. */
     private void fallback(String err) {
-        if (pip) {
+        if (encHdr && !recording) {
+            hdrFailed = true; // the camera refused the HLG session: SDR (hdrClip says so)
+        } else if (pip) {
             pip = false;
             msg("Picture-in-picture isn't available at this format");
         } else if (video && fps == 60) {
@@ -1106,6 +1164,10 @@ final class Cam {
             if (lapse) r.setCaptureRate(30.0 / timelapse);
             r.setVideoEncodingBitRate(bitrate());
             r.setVideoEncoder(MediaRecorder.VideoEncoder.HEVC);
+            // HLG: MediaRecorder passes only profile and level to the codec; the BT.2020 HLG colour tags come from
+            // the camera's 10-bit buffers (Codec2 turns the input dataspace into the stream's colour aspects).
+            if (encHdr) r.setVideoEncodingProfileLevel(MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10,
+                    Hdr.level(encSize.getWidth(), encSize.getHeight(), lapse ? 30 : fps));
             if (withAudio) {
                 r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
                 r.setAudioChannels(2);

@@ -17,7 +17,7 @@ import java.util.Objects;
 final class Mp4Join {
     private static final int BUF = 16 << 20; // one 4K HEVC key frame fits easily
     private static final String[] KEYS = {MediaFormat.KEY_MIME, MediaFormat.KEY_WIDTH, MediaFormat.KEY_HEIGHT,
-            MediaFormat.KEY_SAMPLE_RATE, MediaFormat.KEY_CHANNEL_COUNT, "csd-0", "csd-1", "csd-2"};
+            MediaFormat.KEY_SAMPLE_RATE, MediaFormat.KEY_CHANNEL_COUNT, MediaFormat.KEY_PROFILE, "csd-0", "csd-1", "csd-2"};
 
     /**
      * Writes the segments back to back into out at orientation hint deg. False, with nothing
