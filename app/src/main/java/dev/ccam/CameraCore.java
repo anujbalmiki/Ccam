@@ -11,8 +11,11 @@ import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraMetadata;
+import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.DynamicRangeProfiles;
+import android.hardware.camera2.CaptureResult;
+import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
@@ -21,6 +24,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
+import android.util.Log;
 import android.util.Range;
 import android.util.Rational;
 import android.util.Size;
@@ -60,6 +64,7 @@ public class CameraCore extends ICameraCore.Stub {
     private static final long END_WAIT_MS = 500;
     private volatile CameraCaptureSession ending;
     private volatile CountDownLatch endIdle, endClosed;
+    private CameraCaptureSession logged; // repeat: the session whose frames frameLog already watches
 
     /** Shizuku user service entry point: runs as shell. */
     public CameraCore() {
@@ -133,6 +138,11 @@ public class CameraCore extends ICameraCore.Stub {
             b.putIntArray("yuvSizes", flatten(map.getOutputSizes(ImageFormat.YUV_420_888))); // long exposure
             DynamicRangeProfiles dr = c.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES);
             b.putBoolean("hlg", dr != null && dr.getSupportedProfiles().contains(DynamicRangeProfiles.HLG10)); // HDR video
+            try { // MediaTek slow motion modes; other HALs don't know the tag
+                int[] smvr = c.get(new CameraCharacteristics.Key<>(SlowMo.MODES_KEY, int[].class));
+                if (smvr != null) b.putIntArray("smvrModes", smvr);
+            } catch (Exception ignored) {
+            }
             return b;
         } catch (Exception e) {
             return null; // hidden from this process, or no such camera
@@ -270,7 +280,10 @@ public class CameraCore extends ICameraCore.Stub {
         CameraCaptureSession s = sessions[slot];
         if (s == null) return "no session";
         try {
-            s.setRepeatingRequest(request(slot, params, targets).build(), null, h);
+            // Vendor keys (slow motion): log the first second of each session for debugging from logcat.
+            CameraCaptureSession.CaptureCallback log = params.containsKey("vendor") && s != logged ? frameLog() : null;
+            if (log != null) logged = s;
+            s.setRepeatingRequest(request(slot, params, targets).build(), log, h);
             return null;
         } catch (Exception e) {
             return "request failed: " + e.getMessage();
@@ -409,7 +422,36 @@ public class CameraCore extends ICameraCore.Stub {
             b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF);
             b.set(CaptureRequest.LENS_FOCUS_DISTANCE, p.getFloat("focusDist"));
         }
+        Bundle v = p.getBundle("vendor"); // vendor tags by name, int32 values; an unknown name throws
+        if (v != null) for (String k : v.keySet()) b.set(new CaptureRequest.Key<>(k, int[].class), v.getIntArray(k));
         return b;
+    }
+
+    /** Logs the first frame of a session and how many frames came in its first second. */
+    private static CameraCaptureSession.CaptureCallback frameLog() {
+        return new CameraCaptureSession.CaptureCallback() {
+            private long first;
+            private int frames;
+
+            @Override
+            public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest r, TotalCaptureResult t) {
+                if (frames < 0) return;
+                long now = android.os.SystemClock.elapsedRealtime();
+                if (frames++ == 0) {
+                    first = now;
+                    Log.i(SlowMo.TAG, "first frame, fps range " + t.get(CaptureResult.CONTROL_AE_TARGET_FPS_RANGE)
+                            + ", frame duration " + t.get(CaptureResult.SENSOR_FRAME_DURATION) + " ns");
+                } else if (now - first >= 1000) {
+                    Log.i(SlowMo.TAG, frames + " frames in " + (now - first) + " ms");
+                    frames = -1;
+                }
+            }
+
+            @Override
+            public void onCaptureFailed(CameraCaptureSession s, CaptureRequest r, CaptureFailure f) {
+                if (frames >= 0) Log.w(SlowMo.TAG, "capture failed, reason " + f.getReason());
+            }
+        };
     }
 
     private static boolean contains(int[] values, int v) {
