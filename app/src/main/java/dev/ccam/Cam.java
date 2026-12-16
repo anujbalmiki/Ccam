@@ -10,7 +10,8 @@ import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
 import android.media.Image;
 import android.media.ImageReader;
-import android.media.MediaActionSound;
+import android.media.AudioAttributes;
+import android.media.SoundPool;
 import android.media.MediaCodec;
 import android.media.MediaRecorder;
 import android.net.Uri;
@@ -151,8 +152,25 @@ final class Cam {
         }
     };
 
+    // Quiet camera sounds: the system's own sound files through Ccam's SoundPool at a fraction of the
+    // system volume, so the shooter hears them and the room doesn't (MediaActionSound plays at full level).
     // shortcut: never released, a tiny SoundPool for the app's lifetime; release it if Cam ever gets a destroy().
-    private final MediaActionSound sound = new MediaActionSound();
+    private static final float SOUND_VOLUME = 0.25f;
+    private final SoundPool sounds = new SoundPool.Builder().setMaxStreams(2).setAudioAttributes(new AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build()).build();
+    private final int clickSound = loadSound("camera_click"), startSound = loadSound("VideoRecord"), stopSound = loadSound("VideoStop");
+
+    private int loadSound(String name) {
+        for (String dir : new String[]{"/product/media/audio/ui/", "/system/media/audio/ui/"}) {
+            if (new java.io.File(dir + name + ".ogg").canRead()) return sounds.load(dir + name + ".ogg", 1);
+        }
+        return 0; // no sound file on this phone: stay silent
+    }
+
+    private void playSound(int id) {
+        if (id != 0) sounds.play(id, SOUND_VOLUME, SOUND_VOLUME, 1, 0, 1f);
+    }
 
     Cam(Context ctx, Listener ui) {
         this.ctx = ctx;
@@ -1132,7 +1150,7 @@ final class Cam {
         recDeg = deviceDeg;
         if (!startSegment()) return;
         recording = true;
-        sound.play(MediaActionSound.START_VIDEO_RECORDING);
+        playSound(startSound);
         // The cameras are already streaming: no session change, no warm-up.
         if (encSlot >= 0) repeatSlot(encSlot); // one more target on the same request
         else gl.setEncoder(encoder, recDeg); // selfie or inset: GL composites the clip
@@ -1184,7 +1202,7 @@ final class Cam {
         if (encSlot >= 0) repeatSlot(encSlot);
         gl.setEncoder(null, 0);
         finishSegment();
-        sound.play(MediaActionSound.STOP_VIDEO_RECORDING); // after the recorder stopped, so the clip doesn't record it
+        playSound(stopSound); // after the recorder stopped, so the clip doesn't record it
         List<Uri> clip = new ArrayList<>(parts);
         parts.clear();
         if (clip.isEmpty()) {
@@ -1269,7 +1287,7 @@ final class Cam {
     }
 
     private void takePhoto() {
-        if (opened) sound.play(MediaActionSound.SHUTTER_CLICK);
+        if (opened) playSound(clickSound);
         if (mode == NIGHT) {
             if (opened) nightCap.capture(rotation());
             return;
