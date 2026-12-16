@@ -10,6 +10,7 @@ import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CaptureRequest;
 import android.media.Image;
 import android.media.ImageReader;
+import android.media.MediaActionSound;
 import android.media.MediaCodec;
 import android.media.MediaRecorder;
 import android.net.Uri;
@@ -149,6 +150,9 @@ final class Cam {
             msg(message);
         }
     };
+
+    // shortcut: never released, a tiny SoundPool for the app's lifetime; release it if Cam ever gets a destroy().
+    private final MediaActionSound sound = new MediaActionSound();
 
     Cam(Context ctx, Listener ui) {
         this.ctx = ctx;
@@ -1136,6 +1140,7 @@ final class Cam {
         recDeg = deviceDeg;
         if (!startSegment()) return;
         recording = true;
+        sound.play(MediaActionSound.START_VIDEO_RECORDING);
         // The cameras are already streaming: no session change, no warm-up.
         if (encSlot >= 0) repeatSlot(encSlot); // one more target on the same request
         else gl.setEncoder(encoder, recDeg); // selfie or inset: GL composites the clip
@@ -1187,6 +1192,7 @@ final class Cam {
         if (encSlot >= 0) repeatSlot(encSlot);
         gl.setEncoder(null, 0);
         finishSegment();
+        sound.play(MediaActionSound.STOP_VIDEO_RECORDING); // after the recorder stopped, so the clip doesn't record it
         List<Uri> clip = new ArrayList<>(parts);
         parts.clear();
         if (clip.isEmpty()) {
@@ -1271,6 +1277,7 @@ final class Cam {
     }
 
     private void takePhoto() {
+        if (opened) sound.play(MediaActionSound.SHUTTER_CLICK);
         if (mode == NIGHT) {
             if (opened) nightCap.capture(rotation());
             return;

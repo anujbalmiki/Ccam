@@ -2,6 +2,7 @@ package dev.ccam;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.ContentUris;
@@ -99,10 +100,47 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         }
     };
     private final Runnable bindTimeout = this::rebindShizuku;
+    private AlertDialog shizukuDialog;
     private final Shizuku.OnBinderReceivedListener shizukuReady = () -> {
         bindRetried = false;
         bindShizuku();
+        main.post(() -> { if (shizukuDialog != null) shizukuDialog.dismiss(); });
     };
+    private static final String SHIZUKU_PKG = "moe.shizuku.privileged.api";
+
+    /** Once per launch: Shizuku is off, or Ccam was denied, so the hidden lenses are unavailable. */
+    private void askShizuku() {
+        if (isFinishing() || shizukuDialog != null && shizukuDialog.isShowing()) return;
+        boolean running = Shizuku.pingBinder();
+        String title, text;
+        if (!running) {
+            title = "Turn on Shizuku";
+            text = "Ccam uses Shizuku to reach the ultrawide and telephoto lenses and to record 4K60 on every lens. "
+                    + "Start Shizuku, then come back. Without it, only the main and front cameras work.";
+        } else if (!Shizuku.isPreV11() && Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED
+                && Shizuku.shouldShowRequestPermissionRationale()) {
+            title = "Allow Ccam in Shizuku";
+            text = "Ccam was denied Shizuku access. In Shizuku, open Authorized applications and turn on Ccam.";
+        } else {
+            return; // running and allowed, or the permission request is already showing
+        }
+        shizukuDialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(title)
+                .setMessage(text)
+                .setPositiveButton("Open Shizuku", (d, w) -> openShizuku())
+                .setNegativeButton("Not now", null)
+                .show();
+    }
+
+    private void openShizuku() {
+        Intent i = getPackageManager().getLaunchIntentForPackage(SHIZUKU_PKG);
+        if (i == null) i = new Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/"));
+        try {
+            startActivity(i);
+        } catch (android.content.ActivityNotFoundException e) {
+            Toast.makeText(this, "Install Shizuku from shizuku.rikka.app", Toast.LENGTH_LONG).show();
+        }
+    }
     private final Shizuku.OnRequestPermissionResultListener shizukuPermission = (code, result) -> {
         if (code == SHIZUKU_REQUEST && result == PackageManager.PERMISSION_GRANTED) bindShizuku();
     };
@@ -256,6 +294,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
                 .version((int) (new java.io.File(getPackageCodePath()).lastModified() / 1000));
         Shizuku.addRequestPermissionResultListener(shizukuPermission);
         Shizuku.addBinderReceivedListenerSticky(shizukuReady);
+        main.postDelayed(this::askShizuku, 1500); // the binder usually arrives within moments of launch
 
         loadLastCapture();
         refresh();
