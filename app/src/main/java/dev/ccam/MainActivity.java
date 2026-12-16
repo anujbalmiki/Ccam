@@ -602,8 +602,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     }
 
     private void showFormats(boolean on) {
-        formatPanel.setVisibility(on && !cam.recording ? View.VISIBLE : View.GONE);
+        on &= !cam.recording;
+        if (on == (formatPanel.getVisibility() == View.VISIBLE)) return;
         if (on) showMore(false);
+        reveal(formatPanel, on, 8);
     }
 
     private boolean lensPills() {
@@ -754,8 +756,53 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     }
 
     private void showMore(boolean on) {
-        morePanel.setVisibility(on && !cam.recording ? View.VISIBLE : View.GONE);
-        if (on && formatPanel != null) formatPanel.setVisibility(View.GONE);
+        on &= !cam.recording;
+        if (on == (morePanel.getVisibility() == View.VISIBLE)) return;
+        ImageView blur = findViewById(R.id.moreBlur);
+        if (on) {
+            if (formatPanel != null) showFormats(false);
+            blurPreview(blur);
+        }
+        reveal(morePanel, on, 12);
+        reveal(blur, on, 0);
+    }
+
+    /** Subtle open and close: fade with a short slide (dy dp down when opening) and a slight scale. */
+    private void reveal(View v, boolean on, int dy) {
+        float d = dy * getResources().getDisplayMetrics().density;
+        v.animate().cancel();
+        if (on) {
+            v.setAlpha(0f);
+            v.setTranslationY(-d);
+            v.setScaleX(dy == 0 ? 1f : 0.97f);
+            v.setScaleY(dy == 0 ? 1f : 0.97f);
+            v.setVisibility(View.VISIBLE);
+            v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setDuration(220)
+                    .setInterpolator(new android.view.animation.DecelerateInterpolator()).withEndAction(null).start();
+        } else if (v.getVisibility() == View.VISIBLE) {
+            v.animate().alpha(0f).translationY(-d * 0.5f).setDuration(160)
+                    .setInterpolator(new android.view.animation.AccelerateInterpolator())
+                    .withEndAction(() -> v.setVisibility(View.GONE)).start();
+        }
+    }
+
+    /** Copies the current preview frame, small, into v and blurs it (PixelCopy reads a SurfaceView). */
+    private void blurPreview(ImageView v) {
+        int w = preview.getWidth() / 4, h = preview.getHeight() / 4;
+        v.setImageDrawable(null);
+        v.setBackgroundColor(0xCC000000); // until the copy lands, or if it fails
+        if (w <= 0 || h <= 0 || !preview.getHolder().getSurface().isValid()) return;
+        android.graphics.Bitmap bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888);
+        try {
+            android.view.PixelCopy.request(preview, bmp, r -> {
+                if (r != android.view.PixelCopy.SUCCESS) return;
+                v.setImageBitmap(bmp);
+                v.setColorFilter(0x59000000, android.graphics.PorterDuff.Mode.SRC_ATOP); // a little darker for the labels
+            }, main);
+        } catch (IllegalArgumentException e) {
+            // no buffer yet: the dark fill stays
+        }
+        v.setRenderEffect(android.graphics.RenderEffect.createBlurEffect(40, 40, android.graphics.Shader.TileMode.CLAMP));
     }
 
     /** A MORE panel tile: round dark icon with a label under it. Returns the label. */

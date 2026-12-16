@@ -26,6 +26,15 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:visibility="gone" />
+
+        <!-- A blurred still of the preview behind MORE (a SurfaceView can't be blurred live). -->
+        <ImageView
+            android:id="@+id/moreBlur"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:importantForAccessibility="no"
+            android:scaleType="centerCrop"
+            android:visibility="gone" />
     </dev.ccam.AspectFrame>
 
     <LinearLayout
@@ -110,6 +119,16 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
+    <!-- MORE: Moto-style grid of round icons with labels, high on the preview so the lens pills stay by the modes. -->
+    <GridLayout
+        android:id="@+id/morePanel"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="120dp"
+        android:columnCount="3"
+        android:visibility="gone" />
+
     <LinearLayout
         android:id="@+id/bottom"
         android:layout_width="match_parent"
@@ -173,15 +192,6 @@
             <TextView android:id="@+id/z2" style="@style/ZoomPill" android:text="2" />
             <TextView android:id="@+id/z3" style="@style/ZoomPill" android:text="3" />
         </LinearLayout>
-
-        <!-- MORE: Moto-style grid of round icons with labels; tiles are added in MainActivity. -->
-        <GridLayout
-            android:id="@+id/morePanel"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:columnCount="3"
-            android:visibility="gone" />
 
         <HorizontalScrollView
             android:id="@+id/modes"
