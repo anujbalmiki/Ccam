@@ -364,6 +364,7 @@ final class Cam {
             pro.reset();
             reopen();
             changed();
+            noteEis();
         });
     }
 
@@ -373,6 +374,7 @@ final class Cam {
             stab = on;
             repeat();
             changed();
+            noteEis();
         });
     }
 
@@ -707,6 +709,21 @@ final class Cam {
     }
 
     /**
+     * Electronic stabilization only within what the lenses declare (vendor tag
+     * com.mediatek.streamingfeature.availableHfpsEISMaxResolutions: main 3840x2160 at 30, ultrawide and
+     * tele 1920x1080 at 60). Above it the camera service aborts ("[checkBuffer]P1F0 970x546 !=
+     * ref(1940x1092)") instead of refusing, so 4K above 30 fps records with optical stabilization only.
+     * shortcut: the limit is hard-coded from this phone; read the tag per lens to support others.
+     */
+    private boolean eisFits() {
+        return fps <= 30 || clipSize() != UHD;
+    }
+
+    private void noteEis() {
+        if (video && stab && !eisFits()) msg("4K above 30 fps can't use electronic stabilization on this phone. Optical stabilization stays on.");
+    }
+
+    /**
      * The persistent encoder surface at the clip size; kept while recording so lenses can change mid-clip.
      * A surface serves one kind of producer (camera or GL): a new kind gets a new surface, made after
      * the cameras that held the old one are closed (openDevices).
@@ -914,7 +931,7 @@ final class Cam {
         if (has(i.getIntArray("afModes"), af)) p.putInt("af", af);
         if (video) {
             p.putInt("fps", fps);
-            p.putBoolean("stab", stab);
+            p.putBoolean("stab", stab && eisFits());
         } else {
             p.putInt("fps", 30); // the default 5 to 30 fps range made the photo preview stutter indoors
         }
