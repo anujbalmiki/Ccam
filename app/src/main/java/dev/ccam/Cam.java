@@ -86,8 +86,8 @@ final class Cam {
     private static final float NEAR = 0.1f; // lens pair: zoom within 10% of a lens change, Gl measures the other lens
 
     // Settings: written on the camera thread, read anywhere. zoom is relative to the main lens.
-    volatile int mode = VIDEO;
-    volatile boolean video = true; // the mode records video
+    volatile int mode = PHOTO; // the app opens in Photo
+    volatile boolean video; // the mode records video
     volatile boolean front, uhd = true, stab = true, torch, audio, pip, ultraRes;
     volatile int flash; // photo flash: 0 off, 1 auto, 2 on
     volatile int fps = 60, ev;
