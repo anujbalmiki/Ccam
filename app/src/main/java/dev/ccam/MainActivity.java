@@ -205,6 +205,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         cam.quality = getPreferences(MODE_PRIVATE).getInt("quality", 0) % Cam.QUALITY.length;
         cam.avc = getPreferences(MODE_PRIVATE).getBoolean("avc", false);
         cam.hdr = getPreferences(MODE_PRIVATE).getBoolean("hdr", false);
+        int launch = getPreferences(MODE_PRIVATE).getInt("format", 0); // 0: the last used, else FHD30, FHD60, 4K30, 4K60
+        cam.uhd = launch == 0 ? getPreferences(MODE_PRIVATE).getBoolean("uhd", true) : launch >= 3;
+        cam.fps = launch == 0 ? getPreferences(MODE_PRIVATE).getInt("fps", 60) : launch % 2 == 0 ? 60 : 30;
         fx = new EffectModes(this, cam);
         preview.getHolder().addCallback(this);
 
@@ -215,6 +218,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         stab.setOnClickListener(v -> cam.setStab(!cam.stab));
         grid.setOnClickListener(v -> {
             overlay.grid = !overlay.grid;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("grid", overlay.grid).apply();
             overlay.invalidate();
             refresh();
         });
@@ -223,10 +227,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         fmtOptions = new TextView[]{findViewById(R.id.fmtFhd), findViewById(R.id.fmtUhd), findViewById(R.id.fmt30), findViewById(R.id.fmt60)};
         fmtOptions[2].setText(fpsLabel(30));
         fmtOptions[3].setText(fpsLabel(60));
-        fmtOptions[0].setOnClickListener(v -> { coverPreview(); cam.setFormat(false, cam.fps); });
-        fmtOptions[1].setOnClickListener(v -> { coverPreview(); cam.setFormat(true, cam.fps); });
-        fmtOptions[2].setOnClickListener(v -> { coverPreview(); cam.setFormat(cam.uhd, 30); });
-        fmtOptions[3].setOnClickListener(v -> { coverPreview(); cam.setFormat(cam.uhd, 60); });
+        fmtOptions[0].setOnClickListener(v -> pickFormat(false, cam.fps));
+        fmtOptions[1].setOnClickListener(v -> pickFormat(true, cam.fps));
+        fmtOptions[2].setOnClickListener(v -> pickFormat(cam.uhd, 30));
+        fmtOptions[3].setOnClickListener(v -> pickFormat(cam.uhd, 60));
         pip.setOnClickListener(v -> {
             cam.setPip(!cam.pip);
             onMessage(cam.pip ? "Dual video off" : "Dual video: front and back together");
@@ -295,6 +299,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             refresh();
         });
         ((View) hdrTile.getParent()).setContentDescription("HDR video, 10-bit HLG");
+        moreTile("SETTINGS", R.drawable.ic_settings, () -> startActivity(new Intent(this, SettingsActivity.class)));
         paused = findViewById(R.id.paused);
         if (cam.nightCap == null) modeNight.setVisibility(View.GONE);
         ultra.setOnClickListener(v -> cam.setUltraRes(!cam.ultraRes));
@@ -385,6 +390,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     protected void onResume() {
         super.onResume();
         loadLastCapture(); // scan and panorama save from their own screens
+        // Settings may have changed on the settings screen.
+        android.content.SharedPreferences p = getPreferences(MODE_PRIVATE);
+        cam.soundVolume = SettingsActivity.VOLUMES[p.getInt("sound", 2)];
+        volumeKeys = p.getBoolean("volumeKeys", true);
+        overlay.grid = p.getBoolean("grid", true);
+        overlay.invalidate();
+        refresh();
         wake();
     }
 
@@ -397,6 +409,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         lastInput = SystemClock.uptimeMillis();
         main.removeCallbacks(idleCheck);
         main.postDelayed(idleCheck, IDLE_MS);
+        cam.locate(getPreferences(MODE_PRIVATE).getBoolean("location", false));
         if (granted(Manifest.permission.CAMERA)) {
             cam.audio = granted(Manifest.permission.RECORD_AUDIO);
             cam.start();
@@ -466,10 +479,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         return checkSelfPermission(p) == PackageManager.PERMISSION_GRANTED;
     }
 
-    // Volume and camera keys work as the shutter, like the stock app.
+    // Volume (unless turned off in Settings) and camera keys work as the shutter, like the stock app.
+    private boolean volumeKeys = true;
+
     @Override
     public boolean onKeyDown(int code, KeyEvent e) {
-        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_CAMERA) {
+        boolean volume = code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN;
+        if (volume && volumeKeys || code == KeyEvent.KEYCODE_CAMERA) {
             if (e.getRepeatCount() == 0) pressShutter();
             return true;
         }
@@ -604,6 +620,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         android.text.SpannableString s = new android.text.SpannableString(fps + "\nFPS");
         s.setSpan(new android.text.style.RelativeSizeSpan(0.55f), s.length() - 3, s.length(), 0);
         return s;
+    }
+
+    /** A format from the picker, kept for "remember last used" at launch. */
+    private void pickFormat(boolean uhd, int fps) {
+        coverPreview();
+        cam.setFormat(uhd, fps);
+        getPreferences(MODE_PRIVATE).edit().putBoolean("uhd", uhd).putInt("fps", fps).apply();
     }
 
     private void showFormats(boolean on) {

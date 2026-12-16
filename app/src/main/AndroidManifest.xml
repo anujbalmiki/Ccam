@@ -3,6 +3,9 @@
 
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Location tags, only when turned on in Settings. -->
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-feature android:name="android.hardware.camera" />
 
     <queries>
@@ -33,6 +36,10 @@
 
         <activity
             android:name=".ScanActivity"
+            android:exported="false"
+            android:screenOrientation="portrait" />
+        <activity
+            android:name=".SettingsActivity"
             android:exported="false"
             android:screenOrientation="portrait" />
         <!-- Portrait: ask Play services to fetch the subject segmentation model ahead of first use. -->
