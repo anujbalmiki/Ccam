@@ -853,8 +853,9 @@ final class Cam {
                 : mode == SLOWMO ? "Slow motion records SDR"
                 : !direct() || ids.length != 1 ? "HDR needs the back camera alone (no selfie, dual video or smooth zoom), recording SDR"
                 : !hlg(ids[0]) ? "HDR isn't available on camera " + ids[0] + ", recording SDR"
+                // No codec-list check: this phone's HEVC encoders list no Main10 yet record it; prepare() and the
+                // session are the real test, and both fall back to SDR (hdrFailed).
                 : hdrFailed ? "HDR failed at this format, recording SDR"
-                : !Hdr.hasMain10() ? "This phone has no 10-bit HEVC encoder, recording SDR"
                 : null;
         Log.i("Ccam", "hdrClip " + size + "@" + fps + " mode " + mode + " cameras " + Arrays.toString(ids) + ": "
                 + (!hdr ? "HDR setting off" : why == null ? "HLG" : why));

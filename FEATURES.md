@@ -3,8 +3,8 @@
 A box is ticked only after the feature has been tested on the phone.
 
 ## Video
-- [ ] Slow motion (120/240 fps)
-- [ ] 10-bit HDR video (HDR10/HDR10+)
+- [x] Slow motion (1080p 120 fps, 720p 240 fps, main lens)
+- [x] 10-bit HDR video (HLG; the phone has no HDR10/HDR10+)
 - [x] Bitrate and codec choice (high/standard/small, HEVC/H.264)
 - [ ] Log or flat colour profile
 - [ ] Audio options: wired or Bluetooth mic, wind filter, live level meter
