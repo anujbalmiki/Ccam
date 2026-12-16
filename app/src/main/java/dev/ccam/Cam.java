@@ -53,15 +53,17 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * managed only about 45 fps), so starting a recording just adds that target to the repeating
  * request (no warm-up jitter). The surface outlives sessions, so lenses can change mid-clip with a
  * short freeze. {@link Gl} draws the window from 1080p streams for night, the lens pair, the inset
- * and the selfie camera, and draws the encoder input for selfie and inset clips and for the selfie
- * segments of a back clip. Up to two cameras run at once ("slots"): a lens pair for smooth zoom at
+ * and the selfie camera, and draws the encoder input for selfie, inset and 1080p lens pair clips and
+ * for the selfie segments of a back clip. Up to two cameras run at once ("slots"): a lens pair for smooth zoom at
  * 60 fps, or a camera plus a selfie inset. The frame rate is locked (min = max).
  *
  * Back camera plan:
  * - 30 fps video and photos with Shizuku: camera 4, which hands off between lenses by zoom.
  * - 60 fps video with Shizuku: one lens by zoom; a lens change reopens (short freeze). With
  *   {@link #lensPair} (smooth zoom, more power): two lenses at once, (main, tele) or (ultra, main);
- *   the preview crossfades to the lens that fits the zoom, the clip cuts when the encoder moves to it.
+ *   the preview crossfades to the lens that fits the zoom. A 1080p clip is drawn by GL like the
+ *   preview (same crossfade, one segment; a pair change is a short freeze, as in a selfie clip). A 4K
+ *   clip is direct and cuts when the encoder moves to the other lens.
  *   Camera 4 crashes the HAL at 60 fps.
  * - Without Shizuku: the main lens only.
  */
@@ -831,7 +833,9 @@ final class Cam {
      * below 60 fps (GL managed about 45 at 4K60); move it to a direct selfie stream if that shows.
      */
     private boolean direct() {
-        return recording ? !glClip && !front : video && !front && pipSlot < 0;
+        // Lens pair at 1080p: GL records what the preview shows (aligned crossfade, no cut). 4K stays direct: GL is too slow there.
+        boolean pairGl = ids.length == 2 && !uhd;
+        return recording ? !glClip && !front : video && !front && pipSlot < 0 && !pairGl;
     }
 
     private Size clipSize() {
@@ -1331,6 +1335,7 @@ final class Cam {
         glClip = !direct();
         if (!glClip && encSlot < 0) return; // session not built yet
         recDeg = deviceDeg;
+        Log.i("Ccam", "clip " + (glClip ? "GL" : "direct") + " " + encSize + "@" + fps + " cameras " + Arrays.toString(ids));
         if (!startSegment()) return;
         recording = true;
         playSound(startSound);

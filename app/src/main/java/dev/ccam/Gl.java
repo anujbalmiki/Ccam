@@ -23,7 +23,7 @@ import java.util.concurrent.Executors;
 
 /**
  * GPU stage between the cameras and the screen for night, the lens pair, the inset and selfie clips,
- * and the encoder for selfie and inset clips (otherwise the camera writes both, see Cam). Each camera slot streams into its own
+ * and the encoder for selfie, inset and 1080p lens pair clips (otherwise the camera writes both, see Cam). Each camera slot streams into its own
  * SurfaceTexture; frames of the visible slot pace drawing. The preview is drawn upright portrait;
  * the encoder in the back camera's landscape space, so one orientation hint fits the whole clip,
  * whichever camera is live. That lets cameras change mid-recording, show a picture-in-picture
@@ -32,9 +32,9 @@ import java.util.concurrent.Executors;
  * SurfaceTexture's transform already turns camera frames upright for the phone held in portrait
  * (and mirrors the selfie camera), so the matrices below start from an upright image.
  *
- * Lens pair handoff (preview only): the incoming lens is drawn lined up with the outgoing one, from
- * Cam's framing model of each lens refined by {@link Align} on small copies of both read back near
- * and during the handoff, then eased to its native framing (which the clip records).
+ * Lens pair handoff (preview, and the encoder of a 1080p lens pair clip): the incoming lens is drawn
+ * lined up with the outgoing one, from Cam's framing model of each lens refined by {@link Align} on
+ * small copies of both read back near and during the handoff, then eased to its native framing.
  */
 final class Gl {
     static final int SLOTS = 2;
@@ -296,13 +296,14 @@ final class Gl {
                 fadeFrom = -1;
             }
         }
+        float[] corr = shown(); // the clip gets the same lens alignment as the preview
         // Encoder first: a recorded frame matters more than a preview frame.
-        if (encoder != EGL14.EGL_NO_SURFACE && ts > lastTs && draw(encoder, true, a, null)) {
+        if (encoder != EGL14.EGL_NO_SURFACE && ts > lastTs && draw(encoder, true, a, corr)) {
             EGLExt.eglPresentationTimeANDROID(dpy, encoder, ts);
             EGL14.eglSwapBuffers(dpy, encoder);
             lastTs = ts;
         }
-        if (preview != EGL14.EGL_NO_SURFACE && draw(preview, false, a, shown())) {
+        if (preview != EGL14.EGL_NO_SURFACE && draw(preview, false, a, corr)) {
             if (ts > 0) EGLExt.eglPresentationTimeANDROID(dpy, preview, paced(ts));
             EGL14.eglSwapBuffers(dpy, preview);
         }
