@@ -819,6 +819,7 @@ final class Cam {
         Size want = recording ? encSize : clipSize();
         boolean h = recording ? encHdr : hdrClip(want);
         if (encoder != null && encDirect == direct() && want.equals(encSize) && encHdr == h) return null;
+        android.util.Log.i("Ccam", "encoder " + want + (h ? " HLG Main10" : " SDR") + (direct() ? " direct" : " GL") + ", hdr setting " + hdr);
         releaseEncoder();
         File f = new File(ctx.getCacheDir(), "init.mp4");
         try (RandomAccessFile raf = new RandomAccessFile(f, "rw")) {

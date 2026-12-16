@@ -200,6 +200,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         gallery.setClipToOutline(true);
 
         cam = new Cam(this, this);
+        // Saved settings before anything can start the camera: the first session is built from them.
+        cam.lensPair = getPreferences(MODE_PRIVATE).getBoolean("lensPair", false);
+        cam.quality = getPreferences(MODE_PRIVATE).getInt("quality", 0) % Cam.QUALITY.length;
+        cam.avc = getPreferences(MODE_PRIVATE).getBoolean("avc", false);
+        cam.hdr = getPreferences(MODE_PRIVATE).getBoolean("hdr", false);
         fx = new EffectModes(this, cam);
         preview.getHolder().addCallback(this);
 
@@ -251,7 +256,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         moreTile("SLOW\nMOTION", R.drawable.ic_slowmo, () -> setMode(Cam.SLOWMO));
         moreTile("TILT-SHIFT", R.drawable.ic_tilt, () -> setMode(Cam.TILT));
         moreTile("LONG\nEXPOSURE", R.drawable.ic_long, () -> setMode(Cam.LONG_EXP));
-        cam.lensPair = getPreferences(MODE_PRIVATE).getBoolean("lensPair", false);
         smoothZoom = moreTile("SMOOTH\nZOOM", R.drawable.ic_lenses, () -> {
             boolean on = !cam.lensPair;
             cam.setLensPair(on);
@@ -260,8 +264,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             refresh();
         });
         ((View) smoothZoom.getParent()).setContentDescription("Smooth lens zoom at 60 fps (uses more power)");
-        cam.quality = getPreferences(MODE_PRIVATE).getInt("quality", 0) % Cam.QUALITY.length;
-        cam.avc = getPreferences(MODE_PRIVATE).getBoolean("avc", false);
         qualityTile = moreTile("QUALITY", R.drawable.ic_quality, () -> {
             if (cam.recording) return;
             cam.quality = (cam.quality + 1) % Cam.QUALITY.length;
@@ -277,7 +279,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             onMessage(cam.avc ? "H.264: plays everywhere, bigger files" : "HEVC: smaller files at the same quality");
             refresh();
         });
-        cam.hdr = getPreferences(MODE_PRIVATE).getBoolean("hdr", false);
         hdrTile = moreTile("HDR", R.drawable.ic_hdr, () -> {
             boolean on = !cam.hdr;
             cam.setHdr(on);
