@@ -18,7 +18,7 @@ Ccam is a custom camera app for the **Motorola Edge 60 Pro** (MediaTek MT6897, A
 - **Smooth zoom** (optional, MORE > SMOOTH ZOOM): two lenses stream at once. At a lens change the preview crossfades between them and lines up their framing.
 - **Dual video:** back and front cameras recorded together, with the front as an inset, for reaction videos.
 - Timelapse.
-- Video stabilization. It pauses automatically while the phone is warm, because the camera service crashes otherwise (see Known limits).
+- Video stabilization.
 
 **Photo**
 - Photo, Portrait (subject segmentation background blur), Night (multi-frame) and Pro (manual ISO, shutter, focus and white balance).
@@ -73,7 +73,7 @@ Camera IDs on this phone: `0` main, `1` front, `2` ultrawide (hidden), `3` telep
 
 ## Known limits
 
-- **Stabilization on a warm phone:** with stabilization on, the MediaTek camera service aborts about a second into a 4K recording if Android reports the phone as warm. Ccam turns stabilization off while warm and shows a notice.
+- **Stabilization on a warm phone:** with stabilization on, the MediaTek camera service has aborted about a second into a 4K recording while Android reported the phone as warm. If a clip stops early, turn stabilization off.
 - **Camera switch gap:** each mid-clip camera switch leaves a gap of about 0.1 s.
 - **Smooth zoom handoff:** the recording still cuts at the lens change; only the preview crossfades.
 - **Mid-clip limits:** you can't turn dual video on or off during a clip, or switch cameras during a timelapse.

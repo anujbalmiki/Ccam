@@ -371,7 +371,6 @@ final class Cam {
         post(() -> {
             if (recording) return;
             stab = on;
-            stabOn = stabNow();
             repeat();
             changed();
         });
@@ -529,25 +528,6 @@ final class Cam {
             lastMsgAt = now;
         }
         main.post(() -> ui.onMessage(text));
-    }
-
-    /**
-     * Stabilization the camera actually gets. shortcut: on this phone the MediaTek camera service
-     * aborts ("[checkBuffer]P1F0 970x546 != ref(1940x1092)") about a second into a stabilized 4K
-     * recording once Android reports the phone as warm (thermal status LIGHT or worse); clips with
-     * stabilization off record fine. Re-test when the phone gets a camera update.
-     */
-    private volatile boolean warnedWarm;
-    // Stabilization the sessions run with, decided at configure (and by the user): re-deciding it on
-    // every repeat flipped it with the thermal status mid-stream, and each flip made the frame jump.
-    private volatile boolean stabOn;
-
-    private boolean stabNow() {
-        android.os.PowerManager pm = ctx.getSystemService(android.os.PowerManager.class);
-        boolean warm = pm != null && pm.getCurrentThermalStatus() >= android.os.PowerManager.THERMAL_STATUS_LIGHT;
-        if (stab && warm && !warnedWarm) msg("Phone is warm: stabilization paused to keep the camera stable");
-        warnedWarm = warm;
-        return stab && !warm;
     }
 
     private float[] range(String id) {
@@ -767,7 +747,6 @@ final class Cam {
     private void configure() {
         if (!opened) return;
         closeJpeg();
-        stabOn = stabNow();
         boolean g = glView;
         Size shown = video && g ? FHD : streamSize(0);
         main.post(() -> ui.onPreviewSize(shown, g));
@@ -935,7 +914,7 @@ final class Cam {
         if (has(i.getIntArray("afModes"), af)) p.putInt("af", af);
         if (video) {
             p.putInt("fps", fps);
-            p.putBoolean("stab", stabOn);
+            p.putBoolean("stab", stab);
         } else {
             p.putInt("fps", 30); // the default 5 to 30 fps range made the photo preview stutter indoors
         }
@@ -1133,10 +1112,6 @@ final class Cam {
         if (!opened || encoder == null) return;
         glClip = !direct();
         if (!glClip && encSlot < 0) return; // session not built yet
-        if (stabOn && !stabNow()) { // turned warm since configure: drop it at the clip start, not mid-clip (see stabNow)
-            stabOn = false;
-            repeat();
-        }
         recDeg = deviceDeg;
         if (!startSegment()) return;
         recording = true;
