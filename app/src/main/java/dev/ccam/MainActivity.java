@@ -223,10 +223,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         fmtOptions = new TextView[]{findViewById(R.id.fmtFhd), findViewById(R.id.fmtUhd), findViewById(R.id.fmt30), findViewById(R.id.fmt60)};
         fmtOptions[2].setText(fpsLabel(30));
         fmtOptions[3].setText(fpsLabel(60));
-        fmtOptions[0].setOnClickListener(v -> cam.setFormat(false, cam.fps));
-        fmtOptions[1].setOnClickListener(v -> cam.setFormat(true, cam.fps));
-        fmtOptions[2].setOnClickListener(v -> cam.setFormat(cam.uhd, 30));
-        fmtOptions[3].setOnClickListener(v -> cam.setFormat(cam.uhd, 60));
+        fmtOptions[0].setOnClickListener(v -> { coverPreview(); cam.setFormat(false, cam.fps); });
+        fmtOptions[1].setOnClickListener(v -> { coverPreview(); cam.setFormat(true, cam.fps); });
+        fmtOptions[2].setOnClickListener(v -> { coverPreview(); cam.setFormat(cam.uhd, 30); });
+        fmtOptions[3].setOnClickListener(v -> { coverPreview(); cam.setFormat(cam.uhd, 60); });
         pip.setOnClickListener(v -> {
             cam.setPip(!cam.pip);
             onMessage(cam.pip ? "Dual video off" : "Dual video: front and back together");
@@ -307,6 +307,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             switchCam.animate().rotationBy(180).setDuration(300).start();
             zoom = 1f;
             ev = 0;
+            if (!cam.recording) coverPreview();
             cam.switchCamera();
             cam.setEv(0);
             refresh();
@@ -495,7 +496,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
 
     @Override
     public void onPreviewSize(Size s, boolean gl) {
-        frame.setRatio((float) s.getWidth() / s.getHeight());
+        android.view.ViewGroup root = (android.view.ViewGroup) frame.getParent();
+        android.transition.TransitionManager.beginDelayedTransition(root, new android.transition.ChangeBounds()
+                .setDuration(240).setInterpolator(new android.view.animation.DecelerateInterpolator()));
+        if (!frame.setRatio((float) s.getWidth() / s.getHeight())) android.transition.TransitionManager.endTransitions(root);
         // GL draws it upright portrait; a camera writes landscape buffers and the system rotates them.
         if (gl) preview.getHolder().setFixedSize(s.getHeight(), s.getWidth());
         else preview.getHolder().setFixedSize(s.getWidth(), s.getHeight());
@@ -568,6 +572,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private void setMode(int m) {
         showMore(false);
         if (cam.recording || cam.mode == m) return;
+        coverPreview();
         zoom = 1f;
         ev = 0;
         cam.setEv(0);
@@ -673,9 +678,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
                     showMore(vy > 0);
                     return true;
                 }
-                if (Math.abs(vx) < 1000 || Math.abs(vx) < 2 * Math.abs(vy)) return false;
-                setMode(vx > 0 ? Cam.VIDEO : Cam.PHOTO); // swipe right: VIDEO, swipe left: PHOTO
-                return true;
+                return false;
             }
         });
         frame.setOnTouchListener((v, e) -> {
@@ -787,6 +790,29 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     }
 
     /** Copies the current preview frame, small, into v and blurs it (PixelCopy reads a SurfaceView). */
+    private final Runnable uncover = () -> reveal(findViewById(R.id.modeCover), false, 0);
+
+    /** Holds the last frame, blurred, over the preview until the next session runs (onStreaming), so a switch fades. */
+    private void coverPreview() {
+        ImageView c = findViewById(R.id.modeCover);
+        main.removeCallbacks(uncover);
+        if (c.getVisibility() != View.VISIBLE) {
+            blurPreview(c);
+            c.animate().cancel();
+            c.setTranslationY(0f);
+            c.setAlpha(0f);
+            c.setVisibility(View.VISIBLE);
+            c.animate().alpha(1f).setDuration(90).start();
+        }
+        main.postDelayed(uncover, 2500); // never left up if no session follows
+    }
+
+    @Override
+    public void onStreaming() {
+        main.removeCallbacks(uncover);
+        if (findViewById(R.id.modeCover).getVisibility() == View.VISIBLE) main.postDelayed(uncover, 220); // the first frames land meanwhile
+    }
+
     private void blurPreview(ImageView v) {
         int w = preview.getWidth() / 4, h = preview.getHeight() / 4;
         v.setImageDrawable(null);
@@ -834,9 +860,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         return t;
     }
 
+    private TextView centred;
+
     private void styleMode(TextView t, boolean selected) {
         t.setTextColor(selected ? ACCENT : 0xFFFFFFFF);
         t.setBackgroundResource(selected ? R.drawable.mode_selected : 0);
+        // Glide a newly selected mode to the centre, once: re-scrolling on every refresh swallowed taps on the bar.
+        if (selected && t != centred && t.getWidth() > 0) {
+            centred = t;
+            ((android.widget.HorizontalScrollView) modes).smoothScrollTo(t.getLeft() + t.getWidth() / 2 - modes.getWidth() / 2, 0);
+        }
     }
 
     /** Highlight the pill at or below the current zoom; it shows the real zoom, e.g. "1.4x". */

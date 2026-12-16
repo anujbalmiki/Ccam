@@ -27,6 +27,15 @@
             android:layout_height="match_parent"
             android:visibility="gone" />
 
+        <!-- The last frame, blurred, over the preview while a mode or camera switch rebuilds the session. -->
+        <ImageView
+            android:id="@+id/modeCover"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:importantForAccessibility="no"
+            android:scaleType="centerCrop"
+            android:visibility="gone" />
+
         <!-- A blurred still of the preview behind MORE (a SurfaceView can't be blurred live). -->
         <ImageView
             android:id="@+id/moreBlur"

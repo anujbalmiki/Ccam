@@ -71,6 +71,7 @@ final class Cam {
         void onMessage(String text);
         void onSettingsChanged();
         void onHint(String text); // null hides it
+        void onStreaming(); // a new session is running: live frames follow within moments
     }
 
     static final int ULTRA = 0, MAIN = 1, TELE = 2;
@@ -909,6 +910,7 @@ final class Cam {
             }
         }
         repeat();
+        main.post(ui::onStreaming);
     }
 
     /** enc: the session also writes the encoder surface (output 1), targeted while recording. */

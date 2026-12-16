@@ -12,10 +12,12 @@ public class AspectFrame extends FrameLayout {
         super(c, a);
     }
 
-    void setRatio(float r) {
-        if (r == ratio) return;
+    /** True when the ratio changed (the caller may animate the new size). */
+    boolean setRatio(float r) {
+        if (r == ratio) return false;
         ratio = r;
         requestLayout();
+        return true;
     }
 
     @Override
