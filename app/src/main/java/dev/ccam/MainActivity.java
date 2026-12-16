@@ -218,7 +218,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             overlay.invalidate();
             refresh();
         });
-        format.setOnClickListener(v -> cycleFormat());
+        format.setOnClickListener(v -> showFormats(formatPanel.getVisibility() != View.VISIBLE));
+        formatPanel = findViewById(R.id.formatPanel);
+        fmtOptions = new TextView[]{findViewById(R.id.fmtFhd), findViewById(R.id.fmtUhd), findViewById(R.id.fmt30), findViewById(R.id.fmt60)};
+        fmtOptions[2].setText(fpsLabel(30));
+        fmtOptions[3].setText(fpsLabel(60));
+        fmtOptions[0].setOnClickListener(v -> cam.setFormat(false, cam.fps));
+        fmtOptions[1].setOnClickListener(v -> cam.setFormat(true, cam.fps));
+        fmtOptions[2].setOnClickListener(v -> cam.setFormat(cam.uhd, 30));
+        fmtOptions[3].setOnClickListener(v -> cam.setFormat(cam.uhd, 60));
         pip.setOnClickListener(v -> {
             cam.setPip(!cam.pip);
             onMessage(cam.pip ? "Dual video off" : "Dual video: front and back together");
@@ -583,13 +591,19 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         hint.setVisibility(text == null ? View.GONE : View.VISIBLE);
     }
 
-    private void cycleFormat() {
-        boolean uhd = cam.uhd;
-        int fps = cam.fps;
-        if (uhd && fps == 60) cam.setFormat(true, 30);
-        else if (uhd) cam.setFormat(false, 60);
-        else if (fps == 60) cam.setFormat(false, 30);
-        else cam.setFormat(true, 60);
+    private View formatPanel;
+    private TextView[] fmtOptions; // FHD, 4K, 30, 60
+
+    /** "30" over a small "FPS", as in the stock picker. */
+    private static CharSequence fpsLabel(int fps) {
+        android.text.SpannableString s = new android.text.SpannableString(fps + "\nFPS");
+        s.setSpan(new android.text.style.RelativeSizeSpan(0.55f), s.length() - 3, s.length(), 0);
+        return s;
+    }
+
+    private void showFormats(boolean on) {
+        formatPanel.setVisibility(on && !cam.recording ? View.VISIBLE : View.GONE);
+        if (on) showMore(false);
     }
 
     private boolean lensPills() {
@@ -652,12 +666,21 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
 
             @Override
             public boolean onFling(MotionEvent e1, MotionEvent e2, float vx, float vy) {
+                // Swipe down opens MORE, swipe up closes it (not right after a tap, when dragging sets exposure).
+                if (Math.abs(vy) > 1000 && Math.abs(vy) > 2 * Math.abs(vx) && !overlay.focusVisible() && !cam.recording) {
+                    showMore(vy > 0);
+                    return true;
+                }
                 if (Math.abs(vx) < 1000 || Math.abs(vx) < 2 * Math.abs(vy)) return false;
                 setMode(vx > 0 ? Cam.VIDEO : Cam.PHOTO); // swipe right: VIDEO, swipe left: PHOTO
                 return true;
             }
         });
         frame.setOnTouchListener((v, e) -> {
+            if (formatPanel.getVisibility() == View.VISIBLE) { // a touch outside the picker closes it
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) showFormats(false);
+                return true;
+            }
             scale.onTouchEvent(e);
             if (!scale.isInProgress()) gestures.onTouchEvent(e);
             return true;
@@ -689,6 +712,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         } else {
             format.setText(f);
         }
+        int on = ACCENT, off = 0xFFFFFFFF;
+        fmtOptions[0].setTextColor(cam.uhd ? off : on);
+        fmtOptions[1].setTextColor(cam.uhd ? on : off);
+        fmtOptions[2].setTextColor(cam.fps == 60 ? off : on);
+        fmtOptions[3].setTextColor(cam.fps == 60 ? on : off);
+        if (rec || formats != View.VISIBLE) showFormats(false);
         // Settings that rebuild the session are locked while recording.
         for (View v : new View[]{stab, format}) v.setAlpha(rec ? 0.35f : 1f);
         boolean night = cam.mode == Cam.NIGHT;
@@ -726,6 +755,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
 
     private void showMore(boolean on) {
         morePanel.setVisibility(on && !cam.recording ? View.VISIBLE : View.GONE);
+        if (on && formatPanel != null) formatPanel.setVisibility(View.GONE);
     }
 
     /** A MORE panel tile: round dark icon with a label under it. Returns the label. */
