@@ -6,7 +6,10 @@
     <uses-feature android:name="android.hardware.camera" />
 
     <queries>
-        <package android:name="moe.shizuku.privileged.api" />
+        <!-- Shizuku and its forks (other package names) all answer this action. -->
+        <intent>
+            <action android:name="moe.shizuku.privileged.api.intent.action.REQUEST_PERMISSION" />
+        </intent>
     </queries>
 
     <application

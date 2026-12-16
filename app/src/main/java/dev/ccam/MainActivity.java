@@ -106,7 +106,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         bindShizuku();
         main.post(() -> { if (shizukuDialog != null) shizukuDialog.dismiss(); });
     };
-    private static final String SHIZUKU_PKG = "moe.shizuku.privileged.api";
 
     /** Once per launch: Shizuku is off, or Ccam was denied, so the hidden lenses are unavailable. */
     private void askShizuku() {
@@ -133,7 +132,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     }
 
     private void openShizuku() {
-        Intent i = getPackageManager().getLaunchIntentForPackage(SHIZUKU_PKG);
+        Intent i = null;
+        // The official app or a fork under another package name: whichever handles Shizuku's permission request.
+        for (android.content.pm.ResolveInfo r : getPackageManager().queryIntentActivities(
+                new Intent("moe.shizuku.privileged.api.intent.action.REQUEST_PERMISSION"), 0)) {
+            i = getPackageManager().getLaunchIntentForPackage(r.activityInfo.packageName);
+            if (i != null) break;
+        }
         if (i == null) i = new Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/"));
         try {
             startActivity(i);
