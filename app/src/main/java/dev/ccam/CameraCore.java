@@ -238,7 +238,10 @@ public class CameraCore extends ICameraCore.Stub {
             for (Surface s : outs) configs.add(new OutputConfiguration(s));
             int[] maxRes = params.getIntArray("maxResOutputs"); // ULTRA-RES JPEG reader
             if (maxRes != null) for (int k : maxRes) configs.get(k).addSensorPixelModeUsed(CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION);
-            if (params.getBoolean("hlg10")) for (OutputConfiguration c : configs) c.setDynamicRangeProfile(DynamicRangeProfiles.HLG10);
+            if (params.getBoolean("hlg10")) {
+                for (OutputConfiguration c : configs) c.setDynamicRangeProfile(DynamicRangeProfiles.HLG10);
+                android.util.Log.i("Ccam", "camera " + ids[slot] + " slot " + slot + ": HLG10 on " + configs.size() + " outputs");
+            }
             CountDownLatch ready = new CountDownLatch(1);
             CameraCaptureSession[] result = new CameraCaptureSession[1];
             SessionConfiguration sc = new SessionConfiguration(SessionConfiguration.SESSION_REGULAR, configs,

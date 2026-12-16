@@ -209,6 +209,7 @@ final class Cam {
         thread.start();
         bg = new Handler(thread.getLooper());
         bg.post(() -> {
+            hdrNote = null; // after a pause the toast says again why a clip is SDR
             useCore(remote);
             open();
         });
@@ -833,6 +834,7 @@ final class Cam {
         } catch (Exception e) {
             releaseEncoder();
             if (h && !recording) { // the encoder refused Main10 after all: SDR until HDR is toggled
+                Log.i("Ccam", "Main10 recorder failed: " + e);
                 hdrFailed = true;
                 return prepareEncoder();
             }
@@ -847,16 +849,18 @@ final class Cam {
      * (GL renders 8-bit) with HLG10, and a Main10 encoder for the size and rate. Says once why not.
      */
     private boolean hdrClip(Size size) {
-        if (!hdr) return false;
-        String why = null;
-        if (!direct() || ids.length != 1) why = "HDR needs the back camera alone (no selfie, dual video or smooth zoom), recording SDR";
-        else if (!hlg(ids[0])) why = "HDR isn't available on this lens, recording SDR";
-        else if (hdrFailed || Hdr.main10Level(size.getWidth(), size.getHeight(), mode == TIMELAPSE ? 30 : fps) < 0) {
-            why = "This phone can't record HDR at this format, recording SDR";
-        }
-        if (why != null && !why.equals(hdrNote)) msg(why);
+        String why = !hdr ? null
+                : mode == SLOWMO ? "Slow motion records SDR"
+                : !direct() || ids.length != 1 ? "HDR needs the back camera alone (no selfie, dual video or smooth zoom), recording SDR"
+                : !hlg(ids[0]) ? "HDR isn't available on camera " + ids[0] + ", recording SDR"
+                : hdrFailed ? "HDR failed at this format, recording SDR"
+                : !Hdr.hasMain10() ? "This phone has no 10-bit HEVC encoder, recording SDR"
+                : null;
+        Log.i("Ccam", "hdrClip " + size + "@" + fps + " mode " + mode + " cameras " + Arrays.toString(ids) + ": "
+                + (!hdr ? "HDR setting off" : why == null ? "HLG" : why));
+        if (why != null && !why.equals(hdrNote)) msg(why); // the log above has every decision, the toast once per reason
         hdrNote = why;
-        return why == null;
+        return hdr && why == null;
     }
 
     private void closeJpeg() {
@@ -1028,6 +1032,7 @@ final class Cam {
             return;
         }
         if (encHdr && !recording) {
+            Log.i("Ccam", "HLG session failed: " + err);
             hdrFailed = true; // the camera refused the HLG session: SDR (hdrClip says so)
         } else if (pip) {
             pip = false;

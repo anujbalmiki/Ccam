@@ -4,6 +4,7 @@ import android.media.MediaCodecInfo;
 import android.media.MediaCodecInfo.CodecProfileLevel;
 import android.media.MediaCodecList;
 import android.media.MediaFormat;
+import android.util.Log;
 
 import java.util.Arrays;
 
@@ -30,20 +31,28 @@ final class Hdr {
         return -1;
     }
 
-    /** level() if an HEVC encoder on this phone does Main10 at that level, size and rate; else -1. */
-    static int main10Level(int w, int h, int fps) {
-        int want = level(w, h, fps);
-        if (want < 0) return -1;
+    private static Boolean main10;
+
+    /**
+     * Whether an HEVC encoder lists the Main10 profile. Logs each one's top Main10 level and 4K60 support once.
+     * Only the profile gates HDR: codec lists understate (this phone records SDR 4K60 that its list may
+     * not claim), so MediaRecorder.prepare and the camera session are the real test (Cam falls back to SDR).
+     */
+    static synchronized boolean hasMain10() {
+        if (main10 != null) return main10;
+        main10 = false;
         String hevc = MediaFormat.MIMETYPE_VIDEO_HEVC;
         for (MediaCodecInfo ci : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
             if (!ci.isEncoder() || !Arrays.asList(ci.getSupportedTypes()).contains(hevc)) continue;
             MediaCodecInfo.CodecCapabilities c = ci.getCapabilitiesForType(hevc);
-            if (!c.getVideoCapabilities().areSizeAndRateSupported(w, h, fps)) continue;
-            // Level constants grow with the level, and a high tier level covers the main tier one.
+            int top = -1;
             for (CodecProfileLevel pl : c.profileLevels) {
-                if (pl.profile == CodecProfileLevel.HEVCProfileMain10 && pl.level >= want) return want;
+                if (pl.profile == CodecProfileLevel.HEVCProfileMain10) top = Math.max(top, pl.level);
             }
+            Log.i("Ccam", "encoder " + ci.getName() + ": Main10 top level " + (top < 0 ? "none" : "0x" + Integer.toHexString(top))
+                    + ", 4K60 listed " + c.getVideoCapabilities().areSizeAndRateSupported(3840, 2160, 60));
+            if (top >= 0) main10 = true;
         }
-        return -1;
+        return main10;
     }
 }
