@@ -1081,9 +1081,26 @@ final class Cam {
         return best != null ? best : new Size(s[0], s[1]);
     }
 
+    static final String[] QUALITY = {"HIGH", "STANDARD", "SMALL"};
+    volatile int quality; // index into QUALITY
+    volatile boolean avc; // H.264 instead of HEVC, for editors and players without HEVC
+
     private int bitrate() {
-        if (UHD.equals(encSize)) return fps == 60 ? 100_000_000 : 60_000_000;
-        return fps == 60 ? 40_000_000 : 24_000_000;
+        int high = UHD.equals(encSize) ? (fps == 60 ? 100_000_000 : 60_000_000) : (fps == 60 ? 40_000_000 : 24_000_000);
+        return quality == 0 ? high : quality == 1 ? high * 3 / 5 : high * 3 / 10;
+    }
+
+    /** H.264 when chosen and an encoder takes this size and frame rate, else HEVC. */
+    private int videoEncoder() {
+        if (!avc) return MediaRecorder.VideoEncoder.HEVC;
+        android.media.MediaFormat f = android.media.MediaFormat.createVideoFormat(
+                android.media.MediaFormat.MIMETYPE_VIDEO_AVC, encSize.getWidth(), encSize.getHeight());
+        f.setInteger(android.media.MediaFormat.KEY_FRAME_RATE, fps);
+        if (new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).findEncoderForFormat(f) != null) {
+            return MediaRecorder.VideoEncoder.H264;
+        }
+        msg("H.264 can't record " + (UHD.equals(encSize) ? "4K" : "FHD") + fps + " on this phone, using HEVC");
+        return MediaRecorder.VideoEncoder.HEVC;
     }
 
     /** JPEG orientation of slot 0's camera for the current phone rotation. */
@@ -1105,7 +1122,7 @@ final class Cam {
             // Keeps one frame every timelapse/30 s (by timestamp, so camera- and GL-fed frames both work); plays at 30.
             if (lapse) r.setCaptureRate(30.0 / timelapse);
             r.setVideoEncodingBitRate(bitrate());
-            r.setVideoEncoder(MediaRecorder.VideoEncoder.HEVC);
+            r.setVideoEncoder(videoEncoder());
             if (withAudio) {
                 r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
                 r.setAudioChannels(2);

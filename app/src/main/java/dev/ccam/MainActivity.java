@@ -77,7 +77,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private EffectModes fx;
     // Idle pause: no input for IDLE_MS closes the cameras behind the "paused" overlay.
     private View paused;
-    private TextView smoothZoom;
+    private TextView smoothZoom, qualityTile, codecTile;
     private boolean asleep, swallow;
     private long lastInput;
     private final Runnable idleCheck = this::idleCheck;
@@ -259,6 +259,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             refresh();
         });
         ((View) smoothZoom.getParent()).setContentDescription("Smooth lens zoom at 60 fps (uses more power)");
+        cam.quality = getPreferences(MODE_PRIVATE).getInt("quality", 0) % Cam.QUALITY.length;
+        cam.avc = getPreferences(MODE_PRIVATE).getBoolean("avc", false);
+        qualityTile = moreTile("QUALITY", R.drawable.ic_quality, () -> {
+            if (cam.recording) return;
+            cam.quality = (cam.quality + 1) % Cam.QUALITY.length;
+            getPreferences(MODE_PRIVATE).edit().putInt("quality", cam.quality).apply();
+            onMessage(new String[]{"Highest bitrate, best detail", "Standard bitrate, about 60% of the size",
+                    "Small files, about 30% of the size"}[cam.quality]);
+            refresh();
+        });
+        codecTile = moreTile("CODEC", R.drawable.ic_codec, () -> {
+            if (cam.recording) return;
+            cam.avc = !cam.avc;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("avc", cam.avc).apply();
+            onMessage(cam.avc ? "H.264: plays everywhere, bigger files" : "HEVC: smaller files at the same quality");
+            refresh();
+        });
         paused = findViewById(R.id.paused);
         if (cam.nightCap == null) modeNight.setVisibility(View.GONE);
         ultra.setOnClickListener(v -> cam.setUltraRes(!cam.ultraRes));
@@ -678,6 +695,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
                 : rec ? R.drawable.shutter_stop : R.drawable.shutter_video);
         smoothZoom.setText(cam.lensPair ? "SMOOTH ZOOM\nON" : "SMOOTH ZOOM\nOFF");
         smoothZoom.setTextColor(cam.lensPair ? ACCENT : 0xFFFFFFFF);
+        qualityTile.setText("QUALITY\n" + Cam.QUALITY[cam.quality]);
+        codecTile.setText(cam.avc ? "CODEC\nH.264" : "CODEC\nHEVC");
         zoom = cam.zoom;
         refreshZoom();
     }
