@@ -488,8 +488,15 @@ public class GalleryActivity extends Activity {
             super(c, a);
         }
 
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            super.onLayout(changed, l, t, r, b);
+            // The handles sit near the screen edges, where a drag is otherwise the system back gesture.
+            setSystemGestureExclusionRects(java.util.List.of(new android.graphics.Rect(0, 0, r - l, b - t)));
+        }
+
         private float x(float f) {
-            float pad = 12 * d;
+            float pad = 24 * d;
             return pad + f * (getWidth() - 2 * pad);
         }
 

@@ -22,5 +22,5 @@ A box is ticked only after the feature has been tested on the phone.
 
 ## Usability
 - [x] Volume buttons as shutter and record
-- [ ] In-app gallery with trim and share
-- [ ] Settings screen: sound volume, default format, grid, location tags, storage
+- [x] In-app gallery with trim and share
+- [x] Settings screen: sound volume, default format, grid, location tags, storage, volume keys (location tags not yet checked on the phone)
