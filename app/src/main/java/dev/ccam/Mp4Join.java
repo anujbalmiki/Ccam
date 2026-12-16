@@ -95,7 +95,7 @@ final class Mp4Join {
     }
 
     /** First video and audio track indices, -1 if absent. */
-    private static int[] tracks(MediaExtractor e) {
+    static int[] tracks(MediaExtractor e) {
         int[] t = {-1, -1};
         for (int i = 0; i < e.getTrackCount(); i++) {
             String mime = e.getTrackFormat(i).getString(MediaFormat.KEY_MIME);

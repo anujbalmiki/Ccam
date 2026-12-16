@@ -65,8 +65,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private TextView[] pills;
     private View modes;
     private View[] rotating;
-    private Uri lastUri;
-    private String lastMime;
     private float zoom = 1f;
     private android.animation.ValueAnimator zoomAnim;
     private int ev;
@@ -312,7 +310,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             cam.setEv(0);
             refresh();
         });
-        gallery.setOnClickListener(v -> openLast());
+        gallery.setOnClickListener(v -> {
+            if (!cam.recording) startActivity(new Intent(this, GalleryActivity.class));
+        });
         setupGestures();
 
         orientation = new OrientationEventListener(this) {
@@ -522,8 +522,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
 
     @Override
     public void onSaved(Uri uri, String mime) {
-        lastUri = uri;
-        lastMime = mime;
         showThumb(uri);
     }
 
@@ -908,7 +906,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             q.putString(ContentResolver.QUERY_ARG_SQL_SORT_ORDER, MediaStore.Files.FileColumns.DATE_ADDED + " DESC");
             q.putInt(ContentResolver.QUERY_ARG_LIMIT, 1);
             try (Cursor c = getContentResolver().query(files, cols, q, null)) {
-                if (c == null || !c.moveToFirst()) return;
+                if (c == null || !c.moveToFirst()) {
+                    main.post(() -> gallery.setImageDrawable(null)); // the last one was deleted in the gallery
+                    return;
+                }
                 boolean isVideo = c.getInt(1) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO;
                 Uri base = isVideo ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
                 Uri uri = ContentUris.withAppendedId(base, c.getLong(0));
@@ -928,16 +929,5 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             } catch (Exception ignored) {
             }
         });
-    }
-
-    private void openLast() {
-        if (lastUri == null || cam.recording) return;
-        Intent i = new Intent(Intent.ACTION_VIEW).setDataAndType(lastUri, lastMime)
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        try {
-            startActivity(i);
-        } catch (Exception e) {
-            onMessage("No app to open it");
-        }
     }
 }

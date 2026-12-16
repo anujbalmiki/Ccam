@@ -235,7 +235,7 @@
                 android:layout_gravity="start|center_vertical"
                 android:layout_marginStart="40dp"
                 android:background="@drawable/circle_dark"
-                android:contentDescription="Open last capture"
+                android:contentDescription="Open gallery"
                 android:scaleType="centerCrop" />
 
             <ImageView
