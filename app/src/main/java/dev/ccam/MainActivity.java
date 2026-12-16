@@ -248,6 +248,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         moreTile("SCAN", R.drawable.ic_scan, () -> startActivity(new Intent(this, ScanActivity.class)));
         moreTile("PANORAMA", R.drawable.ic_pano, () -> startActivity(new Intent(this, PanoramaActivity.class)));
         moreTile("TIMELAPSE", R.drawable.ic_lapse, () -> setMode(Cam.TIMELAPSE));
+        moreTile("SLOW\nMOTION", R.drawable.ic_slowmo, () -> setMode(Cam.SLOWMO));
         moreTile("TILT-SHIFT", R.drawable.ic_tilt, () -> setMode(Cam.TILT));
         moreTile("LONG\nEXPOSURE", R.drawable.ic_long, () -> setMode(Cam.LONG_EXP));
         cam.lensPair = getPreferences(MODE_PRIVATE).getBoolean("lensPair", false);
@@ -565,7 +566,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     }
 
     private boolean lensPills() {
-        return cam.extraLenses && !cam.front;
+        return cam.extraLenses && !cam.front && cam.mode != Cam.SLOWMO; // slow motion: main lens only
     }
 
     private void tapPill(int i) {
@@ -639,9 +640,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private void refresh() {
         boolean video = cam.video, rec = cam.recording;
         int vis = video ? View.VISIBLE : View.GONE;
+        int formats = video && cam.mode != Cam.SLOWMO ? View.VISIBLE : View.GONE; // slow motion: its own chip, no EIS, no inset
         torch.setVisibility(cam.mode == Cam.NIGHT ? View.GONE : View.VISIBLE);
-        stab.setVisibility(vis);
-        format.setVisibility(vis);
+        stab.setVisibility(formats);
+        format.setVisibility(formats);
         torch.setImageResource(video ? (cam.torch ? R.drawable.ic_flash_on : R.drawable.ic_flash_off)
                 : cam.flash == 1 ? R.drawable.ic_flash_auto : cam.flash == 2 ? R.drawable.ic_flash_on : R.drawable.ic_flash_off);
         timer.setVisibility(!video && cam.mode != Cam.LONG_EXP ? View.VISIBLE : View.GONE);
@@ -649,7 +651,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         timer.setTextColor(timerSec != 0 ? ACCENT : 0xFFFFFFFF);
         stab.setImageResource(cam.stab ? R.drawable.ic_stab_on : R.drawable.ic_stab_off);
         grid.setAlpha(overlay.grid ? 1f : 0.5f);
-        pip.setVisibility(vis);
+        pip.setVisibility(formats);
         pip.setAlpha(cam.pip ? 1f : 0.5f);
         format.setText((cam.uhd ? "4K" : "FHD") + "\n" + cam.fps);
         // Settings that rebuild the session are locked while recording.
@@ -663,9 +665,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         fBar.setVisibility(cam.mode == Cam.PORTRAIT ? View.VISIBLE : View.GONE);
         // A MORE mode takes the MORE slot's highlight and name, like the stock app.
         int m = cam.mode;
-        boolean more = m == Cam.TIMELAPSE || m == Cam.TILT || m == Cam.LONG_EXP;
+        boolean more = m == Cam.TIMELAPSE || m == Cam.TILT || m == Cam.LONG_EXP || m == Cam.SLOWMO;
         styleMode(modeMore, more);
-        modeMore.setText(m == Cam.TIMELAPSE ? "TIMELAPSE" : m == Cam.TILT ? "TILT-SHIFT" : m == Cam.LONG_EXP ? "LONG EXPOSURE" : "MORE");
+        modeMore.setText(m == Cam.TIMELAPSE ? "TIMELAPSE" : m == Cam.TILT ? "TILT-SHIFT" : m == Cam.LONG_EXP ? "LONG EXPOSURE"
+                : m == Cam.SLOWMO ? "SLOW MOTION" : "MORE");
         fx.refresh();
         Bundle info = cam.info();
         ultra.setVisibility(cam.mode == Cam.PHOTO && !cam.front && cam.ultraAvailable() ? View.VISIBLE : View.GONE);

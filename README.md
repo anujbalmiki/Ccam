@@ -18,6 +18,7 @@ Ccam is a custom camera app for the **Motorola Edge 60 Pro** (MediaTek MT6897, A
 - **Smooth zoom** (optional, MORE > SMOOTH ZOOM): two lenses stream at once. At a lens change the preview crossfades between them and lines up their framing.
 - **Dual video:** back and front cameras recorded together, with the front as an inset, for reaction videos.
 - Timelapse.
+- **Slow motion** (MORE > SLOW MOTION): 1080p at 120 fps or 720p at 240 fps on the main lens, saved as a silent 30 fps clip that plays 4x or 8x slower.
 - Video stabilization (electronic up to 4K30, optical always).
 
 **Photo**

@@ -21,6 +21,7 @@ import android.os.HandlerThread;
 import android.os.Looper;
 import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
+import android.util.Log;
 import android.util.Size;
 import android.view.Surface;
 
@@ -73,7 +74,7 @@ final class Cam {
 
     static final int ULTRA = 0, MAIN = 1, TELE = 2;
     // Capture modes; entering one clears the others' state. PRO is an overlay on PHOTO or VIDEO.
-    static final int PHOTO = 0, VIDEO = 1, NIGHT = 2, PORTRAIT = 3, TIMELAPSE = 4, TILT = 5, LONG_EXP = 6;
+    static final int PHOTO = 0, VIDEO = 1, NIGHT = 2, PORTRAIT = 3, TIMELAPSE = 4, TILT = 5, LONG_EXP = 6, SLOWMO = 7;
     static final float[] LENS_FACTOR = {0.5f, 1f, 3f};
     // shortcut: hidden camera ids on the edge 60 pro (2 = ultrawide, 3 = telephoto, 4 = all back lenses as one
     // camera that hands off by zoom, 30 fps only); probe them per device before reuse.
@@ -102,6 +103,7 @@ final class Cam {
     volatile int longStyle = LongExposure.LIGHTEN; // LONG_EXP: LIGHTEN (trails) or AVERAGE (water)
     volatile float fNumber = 2.8f; // PORTRAIT blur strength, applied at save time (Portrait)
     volatile float tiltPos = 0.5f; // TILT band centre, fraction of the preview height (TiltBand)
+    final SlowMo slowMo = new SlowMo(); // SLOWMO capture rate
     // 60 fps smooth zoom: two back lenses stream at once (about twice the power). Off: one lens by zoom.
     volatile boolean lensPair;
     private LongExposure lx; // replaces the JPEG reader in LONG_EXP
@@ -313,9 +315,9 @@ final class Cam {
         post(() -> {
             if (recording || exposing || mode == m || (m == NIGHT && nightCap == null)) return;
             mode = m;
-            video = m == VIDEO || m == TIMELAPSE;
-            if (!video) pip = false;
-            if (m == NIGHT) front = false;
+            video = m == VIDEO || m == TIMELAPSE || m == SLOWMO;
+            if (!video || m == SLOWMO) pip = false;
+            if (m == NIGHT || m == SLOWMO) front = false;
             if (m != PHOTO && m != VIDEO) pro.on = false; // PRO overlays PHOTO or VIDEO only
             if (m != PHOTO) ultraRes = false;
             torch = false;
@@ -336,6 +338,11 @@ final class Cam {
     void switchCamera() {
         post(() -> {
             if (mode == NIGHT) return;
+            if (mode == SLOWMO) { // the selfie camera has no slow motion modes
+                msg(SlowMo.MAIN_ONLY);
+                changed();
+                return;
+            }
             if (recording && !glClip) {
                 if (mode == TIMELAPSE) { // shortcut: a segment may hold no frame at time-lapse rates; allow once tested
                     msg("Stop the time-lapse to switch cameras");
@@ -416,6 +423,27 @@ final class Cam {
             timelapse = speed;
             changed();
         });
+    }
+
+    /** SLOWMO capture rate, 120 or 240; a rate the camera doesn't list falls back to normal video (open). */
+    void setSlowFps(int f) {
+        post(() -> {
+            if (recording || slowMo.fps == f) return;
+            slowMo.fps = f;
+            if (mode == SLOWMO) reopen();
+            changed();
+        });
+    }
+
+    /** The main camera's {width, height, fps, batch} slow motion mode at the chosen rate, or null. */
+    private int[] slow() {
+        Bundle i = info(backId);
+        return SlowMo.pick(i == null ? null : i.getIntArray("smvrModes"), slowMo.fps);
+    }
+
+    private Size slowSize() {
+        int[] m = slow();
+        return m == null ? FHD : new Size(m[0], m[1]);
     }
 
     void setLongStyle(int style) {
@@ -506,7 +534,7 @@ final class Cam {
 
     /** Zoom range relative to the main lens. */
     float[] zoomRange() {
-        if (front || !extraLenses) return range(front ? frontId : backId);
+        if (front || !extraLenses || mode == SLOWMO) return range(front ? frontId : backId);
         if (!video || fps <= 30) return range(COMBINED_ID);
         return new float[]{LENS_FACTOR[ULTRA], LENS_FACTOR[TELE] * range(HIDDEN_IDS[TELE])[1]};
     }
@@ -581,6 +609,7 @@ final class Cam {
     }
 
     private Plan plan() {
+        if (mode == SLOWMO) return new Plan(new String[]{backId}, new float[]{1}, new boolean[]{false}, -1); // other lenses: digital zoom
         boolean inset = pip && video;
         if (front) {
             return inset ? new Plan(new String[]{frontId, backId}, new float[]{1, 1}, new boolean[]{true, false}, 1)
@@ -628,6 +657,12 @@ final class Cam {
             opened = true;
             changed();
             return;
+        }
+        if (mode == SLOWMO && slow() == null) { // this camera lists no mode at the chosen rate
+            Log.i(SlowMo.TAG, "no smvr mode at " + slowMo.fps + " fps");
+            msg(SlowMo.UNAVAILABLE);
+            mode = VIDEO;
+            changed();
         }
         Plan p = plan();
         for (String id : p.ids) {
@@ -723,6 +758,7 @@ final class Cam {
     }
 
     private Size clipSize() {
+        if (mode == SLOWMO) return slowSize();
         return uhd && direct() ? UHD : FHD;
     }
 
@@ -837,6 +873,7 @@ final class Cam {
             Bundle p = params(s);
             if (!video && s == 0 && ultraMaxRes()) p.putIntArray("maxResOutputs", new int[]{1});
             String err = core.configure(s, outs, p);
+            if (mode == SLOWMO && slow() != null) SlowMo.logSession(slow(), err);
             if (err != null) return err;
         } catch (Exception e) {
             return e.getMessage();
@@ -849,6 +886,7 @@ final class Cam {
     /** Preview stream size of a slot (GL input or the window): video 1080p, photos a 4:3 stream. */
     private Size streamSize(int s) {
         if (!video) return pickPreviewSize();
+        if (mode == SLOWMO) return slowSize(); // preview at the recording size, as SMVR expects
         return largest16x9(info(ids[s]), FHD);
     }
 
@@ -924,6 +962,13 @@ final class Cam {
 
     /** Drop the inset, then 60 fps, then 4K until the sessions work. */
     private void fallback(String err) {
+        if (mode == SLOWMO) { // fail soft: back to normal video
+            msg(SlowMo.UNAVAILABLE);
+            mode = VIDEO;
+            changed();
+            reopen();
+            return;
+        }
         if (pip) {
             pip = false;
             msg("Picture-in-picture isn't available at this format");
@@ -957,6 +1002,8 @@ final class Cam {
         p.putFloat("zoom", zoom);
         p.putInt("ev", ev);
         p.putBoolean("torch", torch);
+        int[] m = mode == SLOWMO ? slow() : null;
+        if (m != null) SlowMo.apply(p, m);
         return p;
     }
 
@@ -1043,7 +1090,8 @@ final class Cam {
         try {
             boolean both = s == encSlot && recording || s == 0 && exposing; // output 1: encoder or long-exposure reader
             String err = core.repeat(s, params(s), both ? new int[]{0, 1} : new int[]{0});
-            if (err != null) msg("Preview failed: " + err);
+            if (err != null && mode == SLOWMO && !recording) fallback(err); // the HAL refused the slow motion request
+            else if (err != null) msg("Preview failed: " + err);
         } catch (Exception e) {
             msg("Preview failed: " + e.getMessage());
         }
@@ -1094,7 +1142,7 @@ final class Cam {
     private MediaRecorder newRecorder(boolean withAudio, FileDescriptor fd, int deg) throws Exception {
         MediaRecorder r = new MediaRecorder(ctx);
         boolean lapse = mode == TIMELAPSE;
-        if (lapse) withAudio = false; // time-lapse clips are silent
+        if (lapse || mode == SLOWMO) withAudio = false; // time-lapse and slow motion clips are silent
         try {
             if (withAudio) r.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
             r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
@@ -1112,6 +1160,7 @@ final class Cam {
                 r.setAudioSamplingRate(48000);
                 r.setAudioEncodingBitRate(256_000);
             }
+            if (mode == SLOWMO && slow() != null) SlowMo.recorder(r, slow());
             // Back lenses write in their sensor frame (90 degrees on this phone, see focusRegion) and GL
             // draws every camera in that same frame, so one hint covers lens and camera changes.
             r.setOrientationHint(Gl.hint(deg));
@@ -1165,6 +1214,7 @@ final class Cam {
             recPfd = cr.openFileDescriptor(recUri, "rw");
             recorder = newRecorder(audio, recPfd.getFileDescriptor(), recDeg);
             recorder.start();
+            if (mode == SLOWMO) Log.i(SlowMo.TAG, "recorder started");
             return true;
         } catch (Exception e) {
             if (recorder != null) {
@@ -1174,6 +1224,7 @@ final class Cam {
             closePfd();
             if (recUri != null) cr.delete(recUri, null, null);
             recUri = null;
+            if (mode == SLOWMO) Log.w(SlowMo.TAG, "recorder failed", e);
             msg("Can't record: " + e.getMessage());
             return false;
         }
