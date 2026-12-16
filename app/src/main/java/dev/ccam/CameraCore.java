@@ -12,6 +12,7 @@ import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.params.DynamicRangeProfiles;
 import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
@@ -130,6 +131,8 @@ public class CameraCore extends ICameraCore.Stub {
                 if (s != null) b.putIntArray("jpegSizesMaxRes", flatten(s));
             }
             b.putIntArray("yuvSizes", flatten(map.getOutputSizes(ImageFormat.YUV_420_888))); // long exposure
+            DynamicRangeProfiles dr = c.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES);
+            b.putBoolean("hlg", dr != null && dr.getSupportedProfiles().contains(DynamicRangeProfiles.HLG10)); // HDR video
             return b;
         } catch (Exception e) {
             return null; // hidden from this process, or no such camera
@@ -225,6 +228,7 @@ public class CameraCore extends ICameraCore.Stub {
             for (Surface s : outs) configs.add(new OutputConfiguration(s));
             int[] maxRes = params.getIntArray("maxResOutputs"); // ULTRA-RES JPEG reader
             if (maxRes != null) for (int k : maxRes) configs.get(k).addSensorPixelModeUsed(CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION);
+            if (params.getBoolean("hlg10")) for (OutputConfiguration c : configs) c.setDynamicRangeProfile(DynamicRangeProfiles.HLG10);
             CountDownLatch ready = new CountDownLatch(1);
             CameraCaptureSession[] result = new CameraCaptureSession[1];
             SessionConfiguration sc = new SessionConfiguration(SessionConfiguration.SESSION_REGULAR, configs,

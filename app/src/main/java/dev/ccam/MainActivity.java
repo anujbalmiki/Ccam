@@ -77,7 +77,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private EffectModes fx;
     // Idle pause: no input for IDLE_MS closes the cameras behind the "paused" overlay.
     private View paused;
-    private TextView smoothZoom, qualityTile, codecTile;
+    private TextView smoothZoom, qualityTile, codecTile, hdrTile;
     private boolean asleep, swallow;
     private long lastInput;
     private final Runnable idleCheck = this::idleCheck;
@@ -276,6 +276,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             onMessage(cam.avc ? "H.264: plays everywhere, bigger files" : "HEVC: smaller files at the same quality");
             refresh();
         });
+        cam.hdr = getPreferences(MODE_PRIVATE).getBoolean("hdr", false);
+        hdrTile = moreTile("HDR", R.drawable.ic_hdr, () -> {
+            boolean on = !cam.hdr;
+            cam.setHdr(on);
+            getPreferences(MODE_PRIVATE).edit().putBoolean("hdr", on).apply();
+            onMessage(on ? "HDR video on: 10-bit HLG on the back camera" : "HDR video off");
+            refresh();
+        });
+        ((View) hdrTile.getParent()).setContentDescription("HDR video, 10-bit HLG");
         paused = findViewById(R.id.paused);
         if (cam.nightCap == null) modeNight.setVisibility(View.GONE);
         ultra.setOnClickListener(v -> cam.setUltraRes(!cam.ultraRes));
@@ -668,7 +677,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         grid.setAlpha(overlay.grid ? 1f : 0.5f);
         pip.setVisibility(vis);
         pip.setAlpha(cam.pip ? 1f : 0.5f);
-        format.setText((cam.uhd ? "4K" : "FHD") + "\n" + cam.fps);
+        String f = (cam.uhd ? "4K" : "FHD") + "\n" + cam.fps;
+        if (cam.hdr) { // a small accent HDR line under the format
+            android.text.SpannableString s = new android.text.SpannableString(f + "\nHDR");
+            s.setSpan(new android.text.style.ForegroundColorSpan(ACCENT), f.length() + 1, s.length(), 0);
+            s.setSpan(new android.text.style.RelativeSizeSpan(0.75f), f.length() + 1, s.length(), 0);
+            format.setText(s);
+        } else {
+            format.setText(f);
+        }
         // Settings that rebuild the session are locked while recording.
         for (View v : new View[]{stab, format}) v.setAlpha(rec ? 0.35f : 1f);
         boolean night = cam.mode == Cam.NIGHT;
@@ -697,6 +714,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         smoothZoom.setTextColor(cam.lensPair ? ACCENT : 0xFFFFFFFF);
         qualityTile.setText("QUALITY\n" + Cam.QUALITY[cam.quality]);
         codecTile.setText(cam.avc ? "CODEC\nH.264" : "CODEC\nHEVC");
+        hdrTile.setText(cam.hdr ? "HDR\nON" : "HDR\nOFF");
+        hdrTile.setTextColor(cam.hdr ? ACCENT : 0xFFFFFFFF);
         zoom = cam.zoom;
         refreshZoom();
     }
