@@ -16,6 +16,12 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent" />
 
+        <!-- Focus peaking, zebras, histogram (MORE tiles). -->
+        <dev.ccam.Scopes
+            android:id="@+id/scopes"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
         <dev.ccam.Overlay
             android:id="@+id/overlay"
             android:layout_width="match_parent"
