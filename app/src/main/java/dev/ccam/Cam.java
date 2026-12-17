@@ -762,9 +762,14 @@ final class Cam {
         }
         String back = backId;
         float f = 1;
-        if (extraLenses && combined() && !(ultraRes && mode == PHOTO)) { // 50M needs the main camera itself
+        // ULTRA-RES takes the lens's own camera (one lens by zoom, below), not camera 4. At 3x and up that is
+        // the tele's native 10 MP: its HAL lists no ULTRA_HIGH_RESOLUTION_SENSOR and no max-res map, and
+        // its largest JPEG is 3648x2736 (the full 3648x2736 active array), which pickJpegSize picks. Camera
+        // 4's 4096x3072 at 3x is that sensor upscaled or a main crop, so more pixels, no more detail.
+        boolean ultra = ultraRes && mode == PHOTO;
+        if (extraLenses && combined() && !ultra) {
             back = COMBINED_ID;
-        } else if (extraLenses && !inset && lensPair) {
+        } else if (extraLenses && !inset && lensPair && video) { // the pair is for 60 fps video; an ULTRA-RES photo takes one lens
             // 60 fps lens pair. Changing pair reopens both cameras, so keep the open pair while the
             // zoom stays in its range: (ultra, main) covers 0.5x to 3x, (main, tele) 1x and up.
             boolean ultraPair = ids.length == 2 && HIDDEN_IDS[ULTRA].equals(ids[0]);
