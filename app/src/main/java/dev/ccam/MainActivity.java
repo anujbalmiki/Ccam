@@ -214,9 +214,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             else cam.setFlash((cam.flash + 1) % 3);
         });
         stab.setOnClickListener(v -> cam.setStab(!cam.stab));
-        grid.setOnClickListener(v -> {
-            overlay.grid = !overlay.grid;
-            getPreferences(MODE_PRIVATE).edit().putBoolean("grid", overlay.grid).apply();
+        grid.setOnClickListener(v -> { // cycles off, grid, grid + level
+            boolean lvl = overlay.grid && !overlay.level;
+            overlay.grid = !overlay.grid || lvl;
+            overlay.level = lvl;
+            overlay.sense(lvl);
+            getPreferences(MODE_PRIVATE).edit().putBoolean("grid", overlay.grid).putBoolean("level", lvl).apply();
             overlay.invalidate();
             refresh();
         });
@@ -397,6 +400,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         cam.soundVolume = SettingsActivity.VOLUMES[p.getInt("sound", 2)];
         volumeKeys = p.getBoolean("volumeKeys", true);
         overlay.grid = p.getBoolean("grid", true);
+        overlay.level = overlay.grid && p.getBoolean("level", false);
         overlay.invalidate();
         refresh();
         wake();
@@ -408,6 +412,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         paused.setVisibility(View.GONE);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         orientation.enable();
+        overlay.sense(true);
         lastInput = SystemClock.uptimeMillis();
         main.removeCallbacks(idleCheck);
         main.postDelayed(idleCheck, IDLE_MS);
@@ -425,6 +430,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     protected void onPause() {
         main.removeCallbacks(idleCheck);
         orientation.disable();
+        overlay.sense(false);
         cam.stop();
         super.onPause();
     }
@@ -450,6 +456,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         asleep = true;
         cam.stop(); // closes every camera, the Shizuku process's too, and the GL stage
         orientation.disable();
+        overlay.sense(false);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); // the screen may time out too
         paused.setVisibility(View.VISIBLE);
     }
@@ -761,6 +768,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         timer.setTextColor(timerSec != 0 ? ACCENT : 0xFFFFFFFF);
         stab.setImageResource(cam.stab ? R.drawable.ic_stab_on : R.drawable.ic_stab_off);
         grid.setAlpha(overlay.grid ? 1f : 0.5f);
+        if (overlay.level) grid.setColorFilter(ACCENT); // accent tint marks grid + level
+        else grid.clearColorFilter();
         pip.setVisibility(formats);
         pip.setAlpha(cam.pip ? 1f : 0.5f);
         String f = (cam.uhd ? "4K" : "FHD") + "\n" + cam.fps;
