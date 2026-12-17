@@ -77,6 +77,7 @@ final class Gl {
     private final int[] tex = new int[SLOTS];
     private final float[][] stm = new float[SLOTS][16];
     private final boolean[] hasFrame = new boolean[SLOTS];
+    private volatile int framed; // bit per slot: a frame arrived since setSources (read by Cam's thread)
     private int prog, aPos, aUv, uTex, uAlpha, uCol;
     private final FloatBuffer pos = floats(8), uv = floats(8);
     private final float[] m = new float[16], mt = new float[16];
@@ -141,6 +142,7 @@ final class Gl {
     /** Which slots hold a selfie camera, and which slot (or -1) is drawn as the inset. */
     void setSources(boolean[] isFront, int pipSlot) {
         boolean[] f = isFront.clone();
+        framed = 0; // now, so Cam doesn't see the old cameras' frames before the post runs
         h.post(() -> {
             System.arraycopy(f, 0, front, 0, Math.min(f.length, SLOTS));
             for (int i = f.length; i < SLOTS; i++) front[i] = false;
@@ -149,6 +151,7 @@ final class Gl {
                 hasFrame[i] = false; // new cameras: wait for their frames
                 lens[i] = null;
             }
+            framed = 0;
             handoff = resid = null;
             gen++;
             minLat = Long.MAX_VALUE;
@@ -161,6 +164,11 @@ final class Gl {
             System.arraycopy(models, 0, lens, 0, Math.min(models.length, SLOTS));
             near = nearSwitch;
         });
+    }
+
+    /** Every slot up to n has drawn a frame since the last setSources (callable from any thread). */
+    boolean framed(int n) {
+        return framed == (1 << n) - 1;
     }
 
     /** Slot shown full frame; with fade, the old one dissolves into it over 200 ms. */
@@ -272,6 +280,7 @@ final class Gl {
         }
         st[slot].getTransformMatrix(stm[slot]);
         hasFrame[slot] = true;
+        if ((framed & 1 << slot) == 0) framed |= 1 << slot;
         if (slot != visible) return; // the other slot only updates its texture: one pace, the shown lens's
         render(monotonic(st[slot].getTimestamp()));
         measure();

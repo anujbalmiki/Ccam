@@ -809,7 +809,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         codecTile.setText(cam.avc ? "CODEC\nH.264" : "CODEC\nHEVC");
         hdrTile.setText(cam.hdr ? "HDR\nON" : "HDR\nOFF");
         hdrTile.setTextColor(cam.hdr ? ACCENT : 0xFFFFFFFF);
-        zoom = cam.zoom;
+        zoom = cam.zoomGoal(); // mid lens pair change the camera is still at the old zoom
         refreshZoom();
     }
 

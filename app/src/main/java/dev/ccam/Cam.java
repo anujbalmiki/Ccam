@@ -99,6 +99,14 @@ final class Cam {
     volatile float zoom = 1f;
     private volatile float zoomTarget = 1f;
     private final AtomicBoolean zoomQueued = new AtomicBoolean();
+    // Lens pair change (both cameras reopen: the HAL won't open one while another streams): reopen at a
+    // zoom the main lens frames (it is in both pairs), then glide to glideTo once both new lenses reach
+    // GL, so the lined-up fade runs instead of a cut to the new zoom. Camera thread.
+    private static final long GLIDE_STEP_MS = 16, GLIDE_WAIT_MS = 1500;
+    private static final double GLIDE_RATE = 0.2, GLIDE_MAX = Math.log(2) / 18; // log zoom per step: 2x in about 0.3 s at most
+    private volatile float glideTo = Float.NaN;
+    private long glideAt; // when the new pair was opened; 0 once both stream
+    private final Runnable glide = this::glideStep;
     volatile boolean recording, extraLenses;
     volatile int deviceDeg;
     private volatile Bundle info; // slot 0's camera
@@ -549,16 +557,74 @@ final class Cam {
             zoomQueued.set(false);
             if (mode == NIGHT) return; // shortcut: the night extension runs at 1x
             float[] r = zoomRange();
-            zoom = Math.max(r[0], Math.min(r[1], zoomTarget));
+            float to = Math.max(r[0], Math.min(r[1], zoomTarget));
+            if (!Float.isNaN(glideTo)) {
+                glideTo = to;
+                if (Arrays.equals(plan().ids, ids)) return; // same pair: the glide heads there
+                stopGlide(); // another pair again: from where the glide got to
+            }
+            float was = zoom;
+            zoom = to;
             if (opened && !Arrays.equals(plan().ids, ids)) { // another lens pair or lens: short freeze
+                if (pairOpen() && plan().ids.length == 2 && plan().pip < 0) {
+                    glideTo = to; // plan() picks the pair by the goal
+                    zoom = Math.max(LENS_FACTOR[MAIN], Math.min(LENS_FACTOR[TELE] - 0.02f, was));
+                }
                 reopen();
                 changed();
+                if (!Float.isNaN(glideTo)) {
+                    if (opened) bg.postDelayed(glide, GLIDE_STEP_MS);
+                    else {
+                        zoom = glideTo;
+                        glideTo = Float.NaN;
+                    }
+                }
                 return;
             }
             pickVisible(true);
             repeat();
             scheduleSwap();
         });
+    }
+
+    /** The zoom asked for: the glide's goal during a lens pair change, else the zoom. */
+    float zoomGoal() {
+        float g = glideTo;
+        return Float.isNaN(g) ? zoom : g;
+    }
+
+    private boolean pairOpen() {
+        return opened && ids.length == 2 && pipSlot < 0 && !isFront[0] && !isFront[1];
+    }
+
+    private void glideStep() {
+        if (Float.isNaN(glideTo)) return;
+        if (!pairOpen() || gl == null) {
+            zoom = glideTo;
+            glideTo = Float.NaN;
+            return;
+        }
+        long now = android.os.SystemClock.uptimeMillis();
+        if (glideAt != 0) { // the fade and the lined-up handoff need a frame of each new lens
+            if (!gl.framed(2) && now - glideAt < GLIDE_WAIT_MS) {
+                bg.postDelayed(glide, GLIDE_STEP_MS);
+                return;
+            }
+            glideAt = 0;
+        }
+        double d = Math.log(glideTo / zoom);
+        boolean done = Math.abs(d) < 0.005;
+        zoom = done ? glideTo : (float) (zoom * Math.exp(Math.max(-GLIDE_MAX, Math.min(GLIDE_MAX, d * GLIDE_RATE))));
+        if (done) glideTo = Float.NaN;
+        pickVisible(true);
+        repeat();
+        scheduleSwap();
+        if (!done) bg.postDelayed(glide, GLIDE_STEP_MS);
+    }
+
+    private void stopGlide() {
+        if (bg != null) bg.removeCallbacks(glide);
+        glideTo = Float.NaN;
     }
 
     void setEv(int e) {
@@ -702,7 +768,8 @@ final class Cam {
             // 60 fps lens pair. Changing pair reopens both cameras, so keep the open pair while the
             // zoom stays in its range: (ultra, main) covers 0.5x to 3x, (main, tele) 1x and up.
             boolean ultraPair = ids.length == 2 && HIDDEN_IDS[ULTRA].equals(ids[0]);
-            boolean wantUltra = zoom < LENS_FACTOR[MAIN] - 0.01f || (ultraPair && zoom < LENS_FACTOR[TELE] - 0.01f);
+            float z = Float.isNaN(glideTo) ? zoom : glideTo; // mid pair change: the pair for the goal
+            boolean wantUltra = z < LENS_FACTOR[MAIN] - 0.01f || (ultraPair && z < LENS_FACTOR[TELE] - 0.01f);
             return wantUltra
                     ? new Plan(new String[]{HIDDEN_IDS[ULTRA], backId}, new float[]{LENS_FACTOR[ULTRA], 1}, new boolean[2], -1)
                     : new Plan(new String[]{backId, HIDDEN_IDS[TELE]}, new float[]{1, LENS_FACTOR[TELE]}, new boolean[2], -1);
@@ -789,10 +856,13 @@ final class Cam {
         big = fitSlot(false);
         configure();
         pickVisible(false);
+        if (!Float.isNaN(glideTo)) glideAt = android.os.SystemClock.uptimeMillis(); // glide once both new lenses stream
         changed();
     }
 
     private void closeCamera() {
+        if (!Float.isNaN(glideTo)) zoom = glideTo;
+        stopGlide();
         opened = false;
         if (bg != null) bg.removeCallbacks(swap);
         try {
