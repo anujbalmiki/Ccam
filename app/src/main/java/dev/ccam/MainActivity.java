@@ -297,6 +297,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             refresh();
         });
         ((View) hdrTile.getParent()).setContentDescription("HDR video, 10-bit HLG");
+        scopeTiles();
         moreTile("SETTINGS", R.drawable.ic_settings, () -> startActivity(new Intent(this, SettingsActivity.class)));
         paused = findViewById(R.id.paused);
         if (cam.nightCap == null) modeNight.setVisibility(View.GONE);
@@ -809,6 +810,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         codecTile.setText(cam.avc ? "CODEC\nH.264" : "CODEC\nHEVC");
         hdrTile.setText(cam.hdr ? "HDR\nON" : "HDR\nOFF");
         hdrTile.setTextColor(cam.hdr ? ACCENT : 0xFFFFFFFF);
+        refreshScopes();
         zoom = cam.zoomGoal(); // mid lens pair change the camera is still at the old zoom
         refreshZoom();
     }
@@ -913,6 +915,38 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         });
         morePanel.addView(tile);
         return t;
+    }
+
+    // ---- focus peaking, zebras, histogram (see Scopes) ----------------------------------
+
+    private Scopes scopes;
+    private final TextView[] scopeTile = new TextView[Scopes.NAMES.length];
+
+    /** A MORE tile for each scope, saved like the other settings. */
+    private void scopeTiles() {
+        scopes = findViewById(R.id.scopes);
+        scopes.watch(preview);
+        String[] msg = {"Focus peaking: in-focus edges in red", "Zebras: stripes on clipped highlights",
+                "Histogram: brightness spread, top left"};
+        for (int i = 0; i < scopeTile.length; i++) {
+            int k = i;
+            scopes.on[k] = getPreferences(MODE_PRIVATE).getBoolean(Scopes.KEYS[k], false);
+            scopeTile[k] = moreTile(Scopes.NAMES[k], Scopes.ICONS[k], () -> {
+                scopes.on[k] = !scopes.on[k];
+                getPreferences(MODE_PRIVATE).edit().putBoolean(Scopes.KEYS[k], scopes.on[k]).apply();
+                onMessage(scopes.on[k] ? msg[k] + (cam.video || cam.pro.on ? "" : ", in video and Pro") : Scopes.NAMES[k] + " off");
+                refresh();
+            });
+        }
+    }
+
+    private void refreshScopes() {
+        if (scopes == null) return; // before onCreate made the tiles
+        for (int i = 0; i < scopeTile.length; i++) {
+            scopeTile[i].setText(Scopes.NAMES[i] + (scopes.on[i] ? "\nON" : "\nOFF"));
+            scopeTile[i].setTextColor(scopes.on[i] ? ACCENT : 0xFFFFFFFF);
+        }
+        scopes.setActive(cam.video || cam.pro.on);
     }
 
     private TextView centred;
