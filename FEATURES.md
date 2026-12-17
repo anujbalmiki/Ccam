@@ -8,7 +8,7 @@ A box is ticked only after the feature has been tested on the phone.
 - [x] Bitrate and codec choice (high/standard/small, HEVC/H.264)
 - [ ] Log or flat colour profile
 - [ ] Audio options: wired or Bluetooth mic, wind filter, live level meter
-- [ ] Smooth zoom crossfade in the recording (FHD60)
+- [x] Smooth zoom crossfade in the recording (FHD60; pair changes to or from 0.5x freeze about 0.5 s, then glide; 4K60 still cuts)
 
 ## Pro tools for video
 - [ ] Focus peaking, zebras, histogram
@@ -17,8 +17,8 @@ A box is ticked only after the feature has been tested on the phone.
 
 ## Photo
 - [ ] RAW (DNG) capture in Pro mode
-- [ ] Burst shooting by holding the shutter
-- [ ] Ultra-res from the telephoto's full sensor
+- [x] Burst shooting by holding the shutter (about 4 fps, up to 50)
+- [x] Ultra-res from the telephoto's full sensor (10M chip from 3x: native 3648x2736)
 
 ## Usability
 - [x] Volume buttons as shutter and record

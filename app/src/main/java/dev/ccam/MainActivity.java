@@ -857,8 +857,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
                 : m == Cam.SLOWMO ? "SLOW MOTION" : "MORE");
         fx.refresh();
         Bundle info = cam.info();
-        ultra.setVisibility(cam.mode == Cam.PHOTO && !cam.front && cam.ultraAvailable() ? View.VISIBLE : View.GONE);
-        ultra.setTextColor(cam.ultraRes ? ACCENT : 0xFFFFFFFF);
+        refreshUltra();
         zoomBar.setVisibility(night ? View.INVISIBLE : View.VISIBLE);
         proPanel.sync();
         switchCam.setVisibility(night ? View.INVISIBLE : View.VISIBLE);
@@ -1023,7 +1022,15 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     }
 
     /** Highlight the pill at or below the current zoom; it shows the real zoom, e.g. "1.4x". */
+    /** The 50M / 10M chip depends on the zoom (the telephoto's own camera from 3x). */
+    private void refreshUltra() {
+        ultra.setVisibility(cam.mode == Cam.PHOTO && !cam.front && cam.ultraAvailable(zoom) ? View.VISIBLE : View.GONE);
+        ultra.setText(cam.ultraLabel(zoom));
+        ultra.setTextColor(cam.ultraRes ? ACCENT : 0xFFFFFFFF);
+    }
+
     private void refreshZoom() {
+        refreshUltra();
         boolean extra = lensPills();
         float effective = zoom; // the engine's zoom is relative to the main lens
         int active = extra ? 0 : 1;

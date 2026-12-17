@@ -766,7 +766,7 @@ final class Cam {
         // the tele's native 10 MP: its HAL lists no ULTRA_HIGH_RESOLUTION_SENSOR and no max-res map, and
         // its largest JPEG is 3648x2736 (the full 3648x2736 active array), which pickJpegSize picks. Camera
         // 4's 4096x3072 at 3x is that sensor upscaled or a main crop, so more pixels, no more detail.
-        boolean ultra = ultraRes && mode == PHOTO;
+        boolean ultra = ultraRes && mode == PHOTO && ultraSize(zoom) != null; // below 3x without a full-res main: camera 4 as usual
         if (extraLenses && combined() && !ultra) {
             back = COMBINED_ID;
         } else if (extraLenses && !inset && lensPair && video) { // the pair is for 60 fps video; an ULTRA-RES photo takes one lens
@@ -1543,9 +1543,29 @@ final class Cam {
         });
     }
 
-    boolean ultraAvailable() {
+    /** z: the UI's zoom (the camera thread applies it a moment later). */
+    boolean ultraAvailable(float z) {
+        return ultraSize(z) != null;
+    }
+
+    /** ULTRA-RES chip text: the photo's megapixels at this zoom ("50M" main, "10M" tele). */
+    String ultraLabel(float z) {
+        Size s = ultraSize(z);
+        return s == null ? "50M" : Math.round(s.getWidth() * (float) s.getHeight() / 1e6f) + "M";
+    }
+
+    /**
+     * ULTRA-RES photo size at zoom z: from 3x the telephoto's native JPEG (hidden lenses only), else the
+     * main camera's full-res size; null if neither. This phone's main lists nothing above 4096x3072, so
+     * there the chip only shows from 3x.
+     */
+    private Size ultraSize(float z) {
+        if (extraLenses && z >= LENS_FACTOR[TELE] - 0.01f) {
+            Bundle t = infos.get(HIDDEN_IDS[TELE]);
+            return t == null ? null : UltraRes.largest43(t.getIntArray("jpegSizes"));
+        }
         Bundle i = infos.get(backId);
-        return i != null && UltraRes.size(i) != null;
+        return i == null ? null : UltraRes.size(i);
     }
 
     private boolean ultraMaxRes() {

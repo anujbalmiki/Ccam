@@ -22,7 +22,7 @@ final class UltraRes {
         return s != null && s.getWidth() > 4096 ? s : null;
     }
 
-    private static Size largest43(int[] s) {
+    static Size largest43(int[] s) {
         if (s == null) return null;
         Size best = null;
         for (int k = 0; k + 1 < s.length; k += 2) {
