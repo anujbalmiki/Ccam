@@ -310,6 +310,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             pills[i].setOnClickListener(v -> tapPill(k));
         }
         shutter.setOnClickListener(v -> pressShutter());
+        // Hold in Photo: a burst until release. Not taken (other modes, timer): the release is a normal click.
+        shutter.setOnLongClickListener(v -> startBurst());
+        shutter.setOnTouchListener((v, e) -> {
+            int a = e.getActionMasked();
+            if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) stopBurst();
+            return false; // the click and long-click still run
+        });
         switchCam.setOnClickListener(v -> { // also mid-recording: the clip carries on
             switchCam.animate().rotationBy(180).setDuration(300).start();
             zoom = 1f;
@@ -432,6 +439,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         main.removeCallbacks(idleCheck);
         orientation.disable();
         overlay.sense(false);
+        keyHeld = false; // a key or finger let go while paused never reports its release
+        stopBurst();
         cam.stop();
         super.onPause();
     }
@@ -491,15 +500,58 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
 
     // Volume (unless turned off in Settings) and camera keys work as the shutter, like the stock app.
     private boolean volumeKeys = true;
+    // A shutter key is down where a burst can run: the photo waits for the release, a hold bursts.
+    private boolean keyHeld;
+
+    private boolean shutterKey(int code) {
+        boolean volume = code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN;
+        return volume && volumeKeys || code == KeyEvent.KEYCODE_CAMERA;
+    }
 
     @Override
     public boolean onKeyDown(int code, KeyEvent e) {
-        boolean volume = code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN;
-        if (volume && volumeKeys || code == KeyEvent.KEYCODE_CAMERA) {
-            if (e.getRepeatCount() == 0) pressShutter();
+        if (shutterKey(code)) {
+            if (e.getRepeatCount() == 0) {
+                if (cam.canBurst() && timerSec == 0) keyHeld = true;
+                else pressShutter();
+            } else if (keyHeld && !bursting
+                    && e.getEventTime() - e.getDownTime() >= android.view.ViewConfiguration.getLongPressTimeout()) {
+                startBurst();
+            }
             return true;
         }
         return super.onKeyDown(code, e);
+    }
+
+    @Override
+    public boolean onKeyUp(int code, KeyEvent e) {
+        if (shutterKey(code)) {
+            if (keyHeld) {
+                keyHeld = false;
+                if (bursting) stopBurst();
+                else pressShutter();
+            }
+            return true;
+        }
+        return super.onKeyUp(code, e);
+    }
+
+    private boolean bursting;
+
+    /** Shutter held: burst in Photo mode. False where it can't run, so the release takes a normal photo. */
+    private boolean startBurst() {
+        if (bursting || !cam.canBurst() || timerSec > 0 || countdown > 0) return false;
+        bursting = true;
+        shutter.animate().scaleX(0.85f).scaleY(0.85f).setDuration(80).start();
+        cam.burst(true);
+        return true;
+    }
+
+    private void stopBurst() {
+        if (!bursting) return;
+        bursting = false;
+        shutter.animate().scaleX(1f).scaleY(1f).setDuration(80).start();
+        cam.burst(false);
     }
 
     // ---- surface ---------------------------------------------------------------------

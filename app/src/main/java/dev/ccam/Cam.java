@@ -276,7 +276,7 @@ final class Cam {
 
     /** A capture that must not be cut by the idle pause: long exposure or a night shot. */
     boolean busy() {
-        return exposing || (nightCap != null && nightCap.busy);
+        return exposing || bursting || (nightCap != null && nightCap.busy);
     }
 
     /** Shizuku service connected (or gone, with null; Shizuku reports binder death that way too): switch cores and reopen. */
@@ -1049,6 +1049,7 @@ final class Cam {
                 Size js = pickJpegSize();
                 jpeg = ImageReader.newInstance(js.getWidth(), js.getHeight(), ImageFormat.JPEG, 2);
                 jpeg.setOnImageAvailableListener(this::savePhoto, bg);
+                burstInFlight = 0; // a new reader: shots queued on the old one never arrive
                 outs = new Surface[]{in, jpeg.getSurface()};
             } else if (enc) {
                 outs = new Surface[]{in, encoder};
@@ -1552,6 +1553,7 @@ final class Cam {
     }
 
     private void takePhoto() {
+        if (!bursting && android.os.SystemClock.uptimeMillis() - burstLastAt > BURST_LOST_MS) burstInFlight = 0; // a burst shot that never came
         if (opened) playSound(clickSound);
         if (mode == NIGHT) {
             if (opened) nightCap.capture(rotation());
@@ -1599,6 +1601,11 @@ final class Cam {
             ByteBuffer buf = img.getPlanes()[0].getBuffer();
             byte[] bytes = new byte[buf.remaining()];
             buf.get(bytes);
+            if (burstInFlight > 0) {
+                burstInFlight--;
+                saveBurst(bytes);
+                return;
+            }
             // shortcut: the effect runs on the camera thread (about a second at 12.5 MP); move it to a worker if the UI stalls.
             if (mode == TILT) {
                 try {
@@ -1662,11 +1669,120 @@ final class Cam {
         }, LongExposure.MILLIS);
     }
 
+    // ---- burst: hold the shutter in Photo ----------------------------------------------
+    // Paced by the pipeline: at most BURST_INFLIGHT JPEGs requested and not yet back, BURST_GAP_MS
+    // apart (10 fps at best), and no new shot while BURST_WRITES are waiting for the disk. The JPEG
+    // reader's 2 images are enough: savePhoto copies each one out and closes it at once.
+    static final int BURST_MAX = 50;
+    private static final int BURST_INFLIGHT = 3, BURST_WRITES = 6;
+    private static final long BURST_GAP_MS = 100, BURST_LOST_MS = 2000;
+    // shortcut: one writer thread for the app's lifetime, like Portrait.EXEC.
+    private static final java.util.concurrent.ExecutorService BURST_IO = java.util.concurrent.Executors.newSingleThreadExecutor();
+    private volatile boolean bursting;
+    private int burstInFlight, burstShots, burstSaved; // camera thread
+    private long burstLastAt;
+    private String burstStamp;
+    private volatile Uri burstLast; // writer thread
+    private final java.util.concurrent.atomic.AtomicInteger burstWrites = new java.util.concurrent.atomic.AtomicInteger();
+    private final Runnable burstStep = this::burstStep;
+
+    /** Photo mode at the normal JPEG size: a burst makes no sense with night, long exposure, 50M, portrait, tilt or video. */
+    boolean canBurst() {
+        return mode == PHOTO && !video && !ultraRes;
+    }
+
+    /** Shutter held (true) or let go (false). Where a burst can't run, a hold takes one normal photo. */
+    void burst(boolean on) {
+        post(() -> {
+            if (!on) {
+                stopBurst();
+            } else if (!bursting) {
+                if (!canBurst() || !opened || jpeg == null) {
+                    takePhoto();
+                    return;
+                }
+                bursting = true;
+                burstLast = null;
+                burstShots = burstSaved = 0;
+                burstLastAt = 0;
+                burstStamp = stamp();
+                burstStep();
+            }
+        });
+    }
+
+    private void stopBurst() {
+        if (!bursting) return;
+        bursting = false;
+        bg.removeCallbacks(burstStep);
+        hint(null);
+        if (burstInFlight == 0) { // nothing left to arrive: show the last shot once the writer is done
+            BURST_IO.execute(() -> {
+                Uri u = burstLast;
+                if (u != null) main.post(() -> ui.onSaved(u, "image/jpeg"));
+            });
+        }
+    }
+
+    private void burstStep() {
+        if (!bursting) return;
+        if (!opened || jpeg == null || !canBurst() || burstShots >= BURST_MAX) {
+            stopBurst();
+            return;
+        }
+        long now = android.os.SystemClock.uptimeMillis();
+        if (burstInFlight > 0 && now - burstLastAt > BURST_LOST_MS) burstInFlight = 0; // a dropped shot must not stall the burst
+        if (burstInFlight < BURST_INFLIGHT && burstWrites.get() < BURST_WRITES && now - burstLastAt >= BURST_GAP_MS) {
+            Bundle p = params(0);
+            // shortcut: no flash in a burst, each shot would need its own pre-flash metering (700 ms, see takePhoto).
+            p.remove("flashMode");
+            p.putInt("template", CameraDevice.TEMPLATE_STILL_CAPTURE);
+            p.putInt("jpegOrientation", rotation());
+            try {
+                String err = core.capture(0, p, new int[]{0, 1});
+                if (err != null) {
+                    msg("Burst stopped: " + err);
+                    stopBurst();
+                    return;
+                }
+            } catch (Exception e) {
+                msg("Burst stopped: " + e.getMessage());
+                stopBurst();
+                return;
+            }
+            burstInFlight++;
+            burstLastAt = now;
+            playSound(clickSound);
+            hint(String.valueOf(++burstShots));
+        }
+        bg.postDelayed(burstStep, 15);
+    }
+
+    /** Camera thread: hands one burst JPEG to the writer, so the camera thread never waits on the disk. */
+    private void saveBurst(byte[] bytes) {
+        String name = String.format(Locale.US, "IMG_%s_BURST%03d.jpg", burstStamp, ++burstSaved);
+        boolean last = !bursting && burstInFlight == 0; // only the last shot refreshes the thumbnail (each decode costs)
+        burstWrites.incrementAndGet();
+        BURST_IO.execute(() -> {
+            try {
+                Uri u = writeJpeg(bytes, -1, name, last);
+                if (u != null) burstLast = u;
+            } finally {
+                burstWrites.decrementAndGet();
+            }
+        });
+    }
+
     /** exifDeg: rotation to write into EXIF after saving, or -1 when the JPEG is already right. */
     void saveJpeg(byte[] bytes, int exifDeg) {
+        writeJpeg(bytes, exifDeg, "IMG_" + stamp() + ".jpg", true);
+    }
+
+    /** Returns the saved photo, or null. */
+    private Uri writeJpeg(byte[] bytes, int exifDeg, String name, boolean show) {
         Uri uri = null;
         try {
-            uri = insertPending("IMG_" + stamp() + ".jpg", "image/jpeg",
+            uri = insertPending(name, "image/jpeg",
                     MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));
             try (OutputStream os = cr.openOutputStream(uri)) {
                 os.write(bytes);
@@ -1675,10 +1791,12 @@ final class Cam {
             if (exifDeg >= 0 || l != null) NightCapture.setExif(cr, uri, exifDeg, l);
             publish(uri);
             Uri saved = uri;
-            main.post(() -> ui.onSaved(saved, "image/jpeg"));
+            if (show) main.post(() -> ui.onSaved(saved, "image/jpeg"));
+            return saved;
         } catch (Exception e) {
             if (uri != null) cr.delete(uri, null, null);
             msg("Photo not saved: " + e.getMessage());
+            return null;
         }
     }
 }
