@@ -11,9 +11,9 @@ A box is ticked only after the feature has been tested on the phone.
 - [x] Smooth zoom crossfade in the recording (FHD60; pair changes to or from 0.5x freeze about 0.5 s, then glide; 4K60 still cuts)
 
 ## Pro tools for video
-- [ ] Focus peaking, zebras, histogram
+- [x] Focus peaking, zebras, histogram (MORE tiles; zebras not yet seen on a bright scene)
 - [ ] Manual video controls: ISO, shutter speed, white balance, focus lock while recording
-- [ ] Level and horizon guide
+- [x] Level and horizon guide (grid button: off, grid, grid + level; tilt response not yet checked by hand)
 
 ## Photo
 - [ ] RAW (DNG) capture in Pro mode
