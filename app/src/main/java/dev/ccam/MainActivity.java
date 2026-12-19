@@ -1015,7 +1015,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         android.widget.LinearLayout tile = new android.widget.LinearLayout(this);
         tile.setOrientation(android.widget.LinearLayout.VERTICAL);
         tile.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
-        tile.setPadding((int) (14 * dp), (int) (8 * dp), (int) (14 * dp), (int) (8 * dp));
+        tile.setPadding(0, (int) (4 * dp), 0, (int) (4 * dp));
+        tile.setMinimumWidth((int) (88 * dp)); // four columns fit the width; a fixed width keeps them even
         ImageView i = new ImageView(this);
         i.setImageResource(icon);
         i.setBackgroundResource(R.drawable.circle_dark);

@@ -18,6 +18,7 @@
     </queries>
 
     <application
+        android:icon="@mipmap/ic_launcher"
         android:label="Ccam"
         android:theme="@style/AppTheme">
         <activity

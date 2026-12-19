@@ -142,7 +142,7 @@
         android:layout_height="wrap_content"
         android:layout_gravity="top|center_horizontal"
         android:layout_marginTop="120dp"
-        android:columnCount="3"
+        android:columnCount="4"
         android:visibility="gone" />
 
     <LinearLayout
