@@ -16,6 +16,8 @@ import android.media.AudioAttributes;
 import android.media.SoundPool;
 import android.media.MediaCodec;
 import android.media.MediaCodecInfo;
+import android.media.AudioDeviceInfo;
+import android.media.AudioManager;
 import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Bundle;
@@ -186,6 +188,41 @@ final class Cam {
 
     // PRO photo RAW: a DNG next to each JPEG, written by the core into a MediaStore file opened here.
     volatile boolean raw;
+
+    // Video extras. flat: the log-shaped tone curve (not with HDR, which has its own). wind: high-pass the
+    // audio when the clip stops (WindFilter). micType: AudioDeviceInfo type to record from, 0 = Android's choice.
+    volatile boolean flat, wind;
+    volatile int micType;
+    private AudioDeviceInfo commDevice; // a Bluetooth mic routed for the clip
+
+    void setFlat(boolean on) {
+        post(() -> {
+            flat = on;
+            if (opened) repeat();
+        });
+    }
+
+    /** Peak input level since the last call, 0..32767; 0 when not recording sound. */
+    int audioLevel() {
+        MediaRecorder r = recorder;
+        try {
+            return r == null ? 0 : r.getMaxAmplitude();
+        } catch (Exception e) { // between segments or released
+            return 0;
+        }
+    }
+
+    static final int[] MIC_TYPES = {AudioDeviceInfo.TYPE_BUILTIN_MIC, AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_DEVICE,
+            AudioDeviceInfo.TYPE_USB_HEADSET, AudioDeviceInfo.TYPE_BLUETOOTH_SCO, AudioDeviceInfo.TYPE_BLE_HEADSET};
+    static final String[] MIC_NAMES = {"PHONE", "WIRED", "USB", "USB", "BT", "BT"};
+
+    /** The connected input of a MIC_TYPES type, or null. */
+    AudioDeviceInfo micDevice(int type) {
+        for (AudioDeviceInfo d : ctx.getSystemService(AudioManager.class).getDevices(AudioManager.GET_DEVICES_INPUTS)) {
+            if (d.getType() == type) return d;
+        }
+        return null;
+    }
     private boolean rawStreaming; // the photo session has the RAW stream
     private volatile Uri pendingRaw; // the DNG being written
 
@@ -1254,6 +1291,7 @@ final class Cam {
             return p;
         }
         p.putFloat("zoom", slotZoom(s));
+        if (flat && video && !hdr) p.putBoolean("flat", true);
         if (focus != null) p.putIntArray("region", focusRegion(i, isFront[s]));
         if (s == fitSlot(true)) pro.apply(p); // manual values belong to the lens on screen
         return p;
@@ -1393,7 +1431,21 @@ final class Cam {
         boolean lapse = mode == TIMELAPSE;
         if (lapse || mode == SLOWMO) withAudio = false; // time-lapse and slow motion clips are silent
         try {
-            if (withAudio) r.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
+            if (withAudio) {
+                r.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
+                AudioDeviceInfo mic = micType == 0 ? null : micDevice(micType);
+                if (mic != null) {
+                    r.setPreferredDevice(mic);
+                    // A Bluetooth headset mic only streams once it is the communication device (SCO / LE audio link up).
+                    boolean bt = mic.getType() == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || mic.getType() == AudioDeviceInfo.TYPE_BLE_HEADSET;
+                    if (bt && commDevice == null) {
+                        AudioManager am = ctx.getSystemService(AudioManager.class);
+                        for (AudioDeviceInfo d : am.getAvailableCommunicationDevices()) {
+                            if (d.getType() == mic.getType() && am.setCommunicationDevice(d)) commDevice = d;
+                        }
+                    }
+                }
+            }
             r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
             r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
             r.setOutputFile(fd);
@@ -1505,6 +1557,10 @@ final class Cam {
 
     private void stopRecording() {
         recording = false;
+        if (commDevice != null) {
+            ctx.getSystemService(AudioManager.class).clearCommunicationDevice();
+            commDevice = null;
+        }
         // Stop feeding the encoder before stopping it.
         if (encSlot >= 0) repeatSlot(encSlot);
         gl.setEncoder(null, 0);
@@ -1516,8 +1572,13 @@ final class Cam {
             msg("Clip too short, not saved");
         } else if (clip.size() == 1) {
             Uri uri = clip.get(0);
-            publish(uri);
-            main.post(() -> ui.onSaved(uri, "video/mp4"));
+            if (windFilter()) {
+                Location l = location;
+                Portrait.EXEC.execute(() -> saveFiltered(uri, l)); // rewrites the whole file: off the camera thread
+            } else {
+                publish(uri);
+                main.post(() -> ui.onSaved(uri, "video/mp4"));
+            }
         } else {
             int deg = Gl.hint(recDeg);
             Portrait.EXEC.execute(() -> saveJoined(clip, deg)); // seconds for a long 4K clip: off the camera thread
@@ -1552,8 +1613,12 @@ final class Cam {
             }
         }
         if (err == null) {
-            publish(out);
             for (Uri u : clip) cr.delete(u, null, null);
+            if (wind) {
+                saveFiltered(out, location);
+                return;
+            }
+            publish(out);
             Uri saved = out;
             main.post(() -> ui.onSaved(saved, "video/mp4"));
             return;
@@ -1563,6 +1628,39 @@ final class Cam {
         msg(err);
         Uri last = clip.get(clip.size() - 1);
         main.post(() -> ui.onSaved(last, "video/mp4"));
+    }
+
+    /** The clip being stopped has sound to filter (time-lapse and slow motion are silent). */
+    private boolean windFilter() {
+        return wind && audio && mode != TIMELAPSE && mode != SLOWMO;
+    }
+
+    /** Wind filter: the clip with high-passed audio replaces the pending original; on failure the original is kept. */
+    private void saveFiltered(Uri in, Location l) {
+        Uri out = null;
+        try {
+            out = insertPending("VID_" + stamp() + ".mp4", "video/mp4",
+                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));
+            boolean done;
+            try (ParcelFileDescriptor i = cr.openFileDescriptor(in, "r"); ParcelFileDescriptor o = cr.openFileDescriptor(out, "rw")) {
+                done = WindFilter.apply(i.getFileDescriptor(), o.getFileDescriptor(),
+                        l == null ? null : new float[]{(float) l.getLatitude(), (float) l.getLongitude()});
+            }
+            if (done) {
+                publish(out);
+                cr.delete(in, null, null);
+                Uri saved = out;
+                main.post(() -> ui.onSaved(saved, "video/mp4"));
+                return;
+            }
+            cr.delete(out, null, null);
+        } catch (Exception e) {
+            if (out != null) cr.delete(out, null, null);
+            Log.w("Ccam", "wind filter failed", e);
+            msg("Wind filter failed, kept the clip as recorded: " + e.getMessage());
+        }
+        publish(in);
+        main.post(() -> ui.onSaved(in, "video/mp4"));
     }
 
     private void closePfd() {

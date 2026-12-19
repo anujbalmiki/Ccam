@@ -75,7 +75,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private EffectModes fx;
     // Idle pause: no input for IDLE_MS closes the cameras behind the "paused" overlay.
     private View paused;
-    private TextView smoothZoom, qualityTile, codecTile, hdrTile;
+    private TextView smoothZoom, qualityTile, codecTile, hdrTile, flatTile, windTile, micTile;
     private boolean asleep, swallow;
     private long lastInput;
     private final Runnable idleCheck = this::idleCheck;
@@ -205,6 +205,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         cam.avc = getPreferences(MODE_PRIVATE).getBoolean("avc", false);
         cam.hdr = getPreferences(MODE_PRIVATE).getBoolean("hdr", false);
         cam.raw = getPreferences(MODE_PRIVATE).getBoolean("raw", false);
+        cam.flat = getPreferences(MODE_PRIVATE).getBoolean("flat", false);
+        cam.wind = getPreferences(MODE_PRIVATE).getBoolean("wind", false);
+        cam.micType = getPreferences(MODE_PRIVATE).getInt("mic", 0);
         int launch = getPreferences(MODE_PRIVATE).getInt("format", 0); // 0: the last used, else FHD30, FHD60, 4K30, 4K60
         cam.uhd = launch == 0 ? getPreferences(MODE_PRIVATE).getBoolean("uhd", true) : launch >= 3;
         cam.fps = launch == 0 ? getPreferences(MODE_PRIVATE).getInt("fps", 60) : launch % 2 == 0 ? 60 : 30;
@@ -302,6 +305,29 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             refresh();
         });
         ((View) hdrTile.getParent()).setContentDescription("HDR video, 10-bit HLG");
+        flatTile = moreTile("FLAT", R.drawable.ic_flat, () -> {
+            boolean on = !cam.flat;
+            cam.setFlat(on);
+            getPreferences(MODE_PRIVATE).edit().putBoolean("flat", on).apply();
+            onMessage(on ? "Flat profile: low contrast for grading (not with HDR)" : "Flat profile off");
+            refresh();
+        });
+        ((View) flatTile.getParent()).setContentDescription("Flat colour profile for video");
+        windTile = moreTile("WIND", R.drawable.ic_mic, () -> {
+            cam.wind = !cam.wind;
+            getPreferences(MODE_PRIVATE).edit().putBoolean("wind", cam.wind).apply();
+            onMessage(cam.wind ? "Wind filter: cuts rumble below 120 Hz after each clip" : "Wind filter off");
+            refresh();
+        });
+        ((View) windTile.getParent()).setContentDescription("Wind noise filter for video sound");
+        micTile = moreTile("MIC", R.drawable.ic_mic, () -> {
+            if (cam.recording) return;
+            cam.micType = nextMic(cam.micType);
+            getPreferences(MODE_PRIVATE).edit().putInt("mic", cam.micType).apply();
+            onMessage("Microphone: " + micLabel(cam.micType));
+            refresh();
+        });
+        ((View) micTile.getParent()).setContentDescription("Microphone for video");
         scopeTiles();
         moreTile("SETTINGS", R.drawable.ic_settings, () -> startActivity(new Intent(this, SettingsActivity.class)));
         paused = findViewById(R.id.paused);
@@ -602,8 +628,29 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private void tick() {
         if (!cam.recording) return;
         long s = (SystemClock.elapsedRealtime() - recStart) / 1000;
-        recTime.setText(String.format(Locale.US, "●  %02d:%02d", s / 60, s % 60));
-        main.postDelayed(this::tick, 500);
+        recTime.setText(String.format(Locale.US, "●  %02d:%02d", s / 60, s % 60) + levelBar(cam.audioLevel()));
+        main.postDelayed(this::tick, 100);
+    }
+
+    /** Live input level as 12 segments over -60..0 dBFS; empty when the clip has no sound. */
+    static String levelBar(int peak) {
+        if (peak <= 0) return "";
+        double db = 20 * Math.log10(peak / 32767.0);
+        int n = (int) Math.round(Math.max(0, Math.min(1, (db + 60) / 60)) * 12);
+        return "  " + "▮".repeat(n) + "▯".repeat(12 - n);
+    }
+
+    /** The next microphone choice: Android's choice, then each connected input type. */
+    private int nextMic(int type) {
+        int k = 0;
+        for (int i = 0; i < Cam.MIC_TYPES.length; i++) if (Cam.MIC_TYPES[i] == type) k = i + 1;
+        for (int i = k; i < Cam.MIC_TYPES.length; i++) if (cam.micDevice(Cam.MIC_TYPES[i]) != null) return Cam.MIC_TYPES[i];
+        return 0;
+    }
+
+    private static String micLabel(int type) {
+        for (int i = 0; i < Cam.MIC_TYPES.length; i++) if (Cam.MIC_TYPES[i] == type) return Cam.MIC_NAMES[i];
+        return "AUTO";
     }
 
     @Override
@@ -876,6 +923,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         smoothZoom.setTextColor(cam.lensPair ? ACCENT : 0xFFFFFFFF);
         qualityTile.setText("QUALITY\n" + Cam.QUALITY[cam.quality]);
         codecTile.setText(cam.avc ? "CODEC\nH.264" : "CODEC\nHEVC");
+        flatTile.setText(cam.flat ? "FLAT\nON" : "FLAT\nOFF");
+        flatTile.setTextColor(cam.flat ? ACCENT : 0xFFFFFFFF);
+        windTile.setText(cam.wind ? "WIND\nON" : "WIND\nOFF");
+        windTile.setTextColor(cam.wind ? ACCENT : 0xFFFFFFFF);
+        micTile.setText("MIC\n" + micLabel(cam.micType));
+        micTile.setTextColor(cam.micType != 0 ? ACCENT : 0xFFFFFFFF);
         hdrTile.setText(cam.hdr ? "HDR\nON" : "HDR\nOFF");
         hdrTile.setTextColor(cam.hdr ? ACCENT : 0xFFFFFFFF);
         refreshScopes();

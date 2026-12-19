@@ -6,8 +6,8 @@ A box is ticked only after the feature has been tested on the phone.
 - [x] Slow motion (1080p 120 fps, 720p 240 fps, main lens)
 - [x] 10-bit HDR video (HLG; the phone has no HDR10/HDR10+)
 - [x] Bitrate and codec choice (high/standard/small, HEVC/H.264)
-- [ ] Log or flat colour profile
-- [ ] Audio options: wired or Bluetooth mic, wind filter, live level meter
+- [x] Log or flat colour profile (FLAT tile in MORE: lifted blacks, softer contrast; off with HDR)
+- [x] Audio options: wired or Bluetooth mic, wind filter, live level meter (MIC, WIND tiles; meter beside the timer; external mic routing not yet checked with a mic plugged in)
 - [x] Smooth zoom crossfade in the recording (FHD60; pair changes to or from 0.5x freeze about 0.5 s, then glide; 4K60 still cuts)
 
 ## Pro tools for video

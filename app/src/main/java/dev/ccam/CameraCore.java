@@ -23,6 +23,7 @@ import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.hardware.camera2.params.TonemapCurve;
 import android.media.ExifInterface;
 import android.media.Image;
 import android.media.ImageReader;
@@ -456,6 +457,21 @@ public class CameraCore extends ICameraCore.Stub {
     }
 
     /** Manual white balance from the slot camera's colour calibration, or the generic fit without one. */
+    // Flat video profile: black lifted to 0.08 and white held at 0.92 on a straight line, so the clip keeps
+    // shadow and highlight detail for grading. A log curve (mid grey to 0.54) came out washed out here: the
+    // curve's input mid sits near 0.37 on this ISP, not 0.18. shortcut: saturation stays as the ISP sets it.
+    private static final TonemapCurve FLAT;
+
+    static {
+        float[] c = new float[2 * 33];
+        for (int k = 0; k <= 32; k++) {
+            float x = k / 32f;
+            c[2 * k] = x;
+            c[2 * k + 1] = 0.08f + 0.84f * x;
+        }
+        FLAT = new TonemapCurve(c, c, c);
+    }
+
     private RggbChannelVector kelvinGains(int slot, int k) throws Exception {
         CameraCharacteristics c = cm.getCameraCharacteristics(ids[slot]);
         ColorSpaceTransform m1 = c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1), m2 = c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2);
@@ -552,6 +568,10 @@ public class CameraCore extends ICameraCore.Stub {
             b.set(CaptureRequest.CONTROL_AWB_LOCK, true);
             // AUTO without a trigger leaves the lens where continuous AF put it.
             if (!p.containsKey("focusDist")) b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
+        }
+        if (p.getBoolean("flat")) {
+            b.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE);
+            b.set(CaptureRequest.TONEMAP_CURVE, FLAT);
         }
         Bundle v = p.getBundle("vendor"); // vendor tags by name, int32 values; an unknown name throws
         if (v != null) for (String k : v.keySet()) b.set(new CaptureRequest.Key<>(k, int[].class), v.getIntArray(k));
