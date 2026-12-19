@@ -12,7 +12,7 @@ A box is ticked only after the feature has been tested on the phone.
 
 ## Pro tools for video
 - [x] Focus peaking, zebras, histogram (MORE tiles; zebras not yet seen on a bright scene)
-- [ ] Manual video controls: ISO, shutter speed, white balance, focus lock while recording
+- [x] Manual video controls: ISO, shutter speed, white balance, focus lock while recording (PRO on VIDEO; hold the preview to lock)
 - [x] Level and horizon guide (grid button: off, grid, grid + level; tilt response not yet checked by hand)
 
 ## Photo

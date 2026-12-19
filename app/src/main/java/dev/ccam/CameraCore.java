@@ -13,7 +13,9 @@ import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureFailure;
 import android.hardware.camera2.CaptureRequest;
+import android.hardware.camera2.params.ColorSpaceTransform;
 import android.hardware.camera2.params.DynamicRangeProfiles;
+import android.hardware.camera2.params.RggbChannelVector;
 import android.hardware.camera2.CaptureResult;
 import android.hardware.camera2.TotalCaptureResult;
 import android.hardware.camera2.params.MeteringRectangle;
@@ -357,6 +359,30 @@ public class CameraCore extends ICameraCore.Stub {
         notifyError(message);
     }
 
+    /** Manual white balance from the slot camera's colour calibration, or the generic fit without one. */
+    private RggbChannelVector kelvinGains(int slot, int k) throws Exception {
+        CameraCharacteristics c = cm.getCameraCharacteristics(ids[slot]);
+        ColorSpaceTransform m1 = c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM1), m2 = c.get(CameraCharacteristics.SENSOR_COLOR_TRANSFORM2);
+        Integer i1 = c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT1);
+        Byte i2 = c.get(CameraCharacteristics.SENSOR_REFERENCE_ILLUMINANT2);
+        int t1 = i1 == null ? 0 : Pro.illuminantKelvin(i1), t2 = i2 == null ? t1 : Pro.illuminantKelvin(i2);
+        if (m1 == null || t1 == 0) return Pro.kelvinGains(k);
+        if (m2 == null || t2 == 0) {
+            m2 = m1;
+            t2 = t1;
+        }
+        float[] g = Pro.kelvinGains(k, floats(m1), t1, floats(m2), t2);
+        return new RggbChannelVector(g[0], 1, 1, g[1]);
+    }
+
+    private static float[] floats(ColorSpaceTransform t) {
+        Rational[] r = new Rational[9];
+        t.copyElements(r, 0);
+        float[] f = new float[9];
+        for (int i = 0; i < 9; i++) f[i] = r[i].floatValue();
+        return f;
+    }
+
     private void notifyError(String msg) {
         ICameraCallback cb = callback;
         if (cb == null) return;
@@ -417,7 +443,7 @@ public class CameraCore extends ICameraCore.Stub {
         if (p.containsKey("kelvin")) {
             b.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF);
             b.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX);
-            b.set(CaptureRequest.COLOR_CORRECTION_GAINS, Pro.kelvinGains(p.getInt("kelvin")));
+            b.set(CaptureRequest.COLOR_CORRECTION_GAINS, kelvinGains(slot, p.getInt("kelvin")));
         } else if (p.containsKey("awb")) {
             b.set(CaptureRequest.CONTROL_AWB_MODE, p.getInt("awb"));
         }
