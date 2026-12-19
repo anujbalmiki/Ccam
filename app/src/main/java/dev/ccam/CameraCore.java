@@ -12,6 +12,7 @@ import android.hardware.camera2.CameraDevice;
 import android.hardware.camera2.CameraManager;
 import android.hardware.camera2.CameraMetadata;
 import android.hardware.camera2.CaptureFailure;
+import android.hardware.camera2.DngCreator;
 import android.hardware.camera2.CaptureRequest;
 import android.hardware.camera2.params.ColorSpaceTransform;
 import android.hardware.camera2.params.DynamicRangeProfiles;
@@ -22,7 +23,11 @@ import android.hardware.camera2.params.MeteringRectangle;
 import android.hardware.camera2.params.OutputConfiguration;
 import android.hardware.camera2.params.SessionConfiguration;
 import android.hardware.camera2.params.StreamConfigurationMap;
+import android.media.ExifInterface;
+import android.media.Image;
+import android.media.ImageReader;
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -61,6 +66,7 @@ public class CameraCore extends ICameraCore.Stub {
     private final String[] ids = new String[SLOTS];
     private final CameraCaptureSession[] sessions = new CameraCaptureSession[SLOTS];
     private final Surface[][] outputs = new Surface[SLOTS][];
+    private final ImageReader[] raws = new ImageReader[SLOTS]; // RAW_SENSOR stream of a slot, owned here: DngCreator needs the capture result
     private volatile ICameraCallback callback;
     // endSession: the session being ended and its idle and closed signals (one at a time, under the lock).
     private static final long END_WAIT_MS = 500;
@@ -139,6 +145,7 @@ public class CameraCore extends ICameraCore.Stub {
             }
             b.putIntArray("yuvSizes", flatten(map.getOutputSizes(ImageFormat.YUV_420_888))); // long exposure
             DynamicRangeProfiles dr = c.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES);
+            b.putBoolean("raw", contains(caps, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW)); // PRO DNG
             b.putBoolean("hlg", dr != null && dr.getSupportedProfiles().contains(DynamicRangeProfiles.HLG10)); // HDR video
             try { // MediaTek slow motion modes; other HALs don't know the tag
                 int[] smvr = c.get(new CameraCharacteristics.Key<>(SlowMo.MODES_KEY, int[].class));
@@ -234,10 +241,16 @@ public class CameraCore extends ICameraCore.Stub {
         CameraDevice device = devices[slot];
         if (device == null) return "no camera in slot " + slot;
         endSession(slot);
+        dropRaw(slot);
         outputs[slot] = outs;
         try {
             List<OutputConfiguration> configs = new ArrayList<>();
             for (Surface s : outs) configs.add(new OutputConfiguration(s));
+            if (params.getBoolean("raw")) {
+                Size r = largest(cm.getCameraCharacteristics(ids[slot]).get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP).getOutputSizes(ImageFormat.RAW_SENSOR));
+                raws[slot] = ImageReader.newInstance(r.getWidth(), r.getHeight(), ImageFormat.RAW_SENSOR, 2);
+                configs.add(new OutputConfiguration(raws[slot].getSurface()));
+            }
             int[] maxRes = params.getIntArray("maxResOutputs"); // ULTRA-RES JPEG reader
             if (maxRes != null) for (int k : maxRes) configs.get(k).addSensorPixelModeUsed(CameraMetadata.SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION);
             if (params.getBoolean("hlg10")) {
@@ -308,8 +321,91 @@ public class CameraCore extends ICameraCore.Stub {
     }
 
     @Override
+    public synchronized String captureRaw(int slot, Bundle params, int[] targets, ParcelFileDescriptor dng) {
+        CameraCaptureSession s = sessions[slot];
+        ImageReader reader = raws[slot];
+        if (s == null || reader == null) {
+            closeQuietly(dng);
+            return s == null ? "no session" : "no RAW stream";
+        }
+        try {
+            CameraCharacteristics chars = cm.getCameraCharacteristics(ids[slot]);
+            int deg = params.getInt("jpegOrientation");
+            // shortcut: one RAW shot in flight at a time (the first image and result pair up); key them by timestamp for faster shooting.
+            TotalCaptureResult[] res = new TotalCaptureResult[1];
+            Image[] img = new Image[1];
+            Runnable write = () -> {
+                if (res[0] == null || img[0] == null) return;
+                String err = null;
+                try (Image i = img[0]; java.io.FileOutputStream os = new java.io.FileOutputStream(dng.getFileDescriptor())) {
+                    new DngCreator(chars, res[0]).setOrientation(deg == 90 ? ExifInterface.ORIENTATION_ROTATE_90
+                            : deg == 180 ? ExifInterface.ORIENTATION_ROTATE_180 : deg == 270 ? ExifInterface.ORIENTATION_ROTATE_270
+                            : ExifInterface.ORIENTATION_NORMAL).writeImage(os, i);
+                } catch (Exception e) {
+                    err = "RAW not saved: " + e.getMessage();
+                }
+                reader.setOnImageAvailableListener(null, null);
+                closeQuietly(dng);
+                ICameraCallback cb = callback;
+                try {
+                    if (cb != null) cb.onRaw(err);
+                } catch (Exception ignored) {
+                }
+            };
+            reader.setOnImageAvailableListener(r -> {
+                if (img[0] != null) return;
+                img[0] = r.acquireNextImage();
+                write.run();
+            }, h);
+            CaptureRequest.Builder b = request(slot, params, targets);
+            b.addTarget(reader.getSurface());
+            s.capture(b.build(), new CameraCaptureSession.CaptureCallback() {
+                @Override
+                public void onCaptureCompleted(CameraCaptureSession session, CaptureRequest request, TotalCaptureResult result) {
+                    res[0] = result;
+                    write.run();
+                }
+
+                @Override
+                public void onCaptureFailed(CameraCaptureSession session, CaptureRequest request, CaptureFailure failure) {
+                    reader.setOnImageAvailableListener(null, null);
+                    closeQuietly(dng);
+                    ICameraCallback cb = callback;
+                    try {
+                        if (cb != null) cb.onRaw("RAW capture failed: " + failure.getReason());
+                    } catch (Exception ignored) {
+                    }
+                }
+            }, h);
+            return null;
+        } catch (Exception e) {
+            closeQuietly(dng);
+            return "capture failed: " + e.getMessage();
+        }
+    }
+
+    private void dropRaw(int slot) {
+        if (raws[slot] != null) raws[slot].close();
+        raws[slot] = null;
+    }
+
+    private static void closeQuietly(ParcelFileDescriptor f) {
+        try {
+            f.close();
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static Size largest(Size[] sizes) {
+        Size best = sizes[0];
+        for (Size s : sizes) if ((long) s.getWidth() * s.getHeight() > (long) best.getWidth() * best.getHeight()) best = s;
+        return best;
+    }
+
+    @Override
     public synchronized void close() {
         for (int i = 0; i < SLOTS; i++) endSession(i); // all sessions drained before any device goes
+        for (int i = 0; i < SLOTS; i++) dropRaw(i);
         for (int i = 0; i < SLOTS; i++) {
             if (devices[i] != null) devices[i].close();
             devices[i] = null;

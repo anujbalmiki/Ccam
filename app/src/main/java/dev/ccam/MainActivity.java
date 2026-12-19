@@ -56,7 +56,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private SurfaceView preview;
     private Overlay overlay;
     private ImageView torch, stab, grid, pip, shutter, gallery, switchCam;
-    private TextView format, recTime, modeVideo, modePhoto, modePro, modeNight, modeMore, ultra, hint, timer;
+    private TextView format, recTime, modeVideo, modePhoto, modePro, modeNight, modeMore, ultra, raw, hint, timer;
     private int timerSec, countdown;
     private android.widget.GridLayout morePanel;
     private View zoomBar, fBar;
@@ -181,6 +181,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         modeMore = findViewById(R.id.modeMore);
         morePanel = findViewById(R.id.morePanel);
         ultra = findViewById(R.id.ultra);
+        raw = findViewById(R.id.raw);
         hint = findViewById(R.id.hint);
         timer = findViewById(R.id.timer);
         timer.setOnClickListener(v -> {
@@ -203,6 +204,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         cam.quality = getPreferences(MODE_PRIVATE).getInt("quality", 0) % Cam.QUALITY.length;
         cam.avc = getPreferences(MODE_PRIVATE).getBoolean("avc", false);
         cam.hdr = getPreferences(MODE_PRIVATE).getBoolean("hdr", false);
+        cam.raw = getPreferences(MODE_PRIVATE).getBoolean("raw", false);
         int launch = getPreferences(MODE_PRIVATE).getInt("format", 0); // 0: the last used, else FHD30, FHD60, 4K30, 4K60
         cam.uhd = launch == 0 ? getPreferences(MODE_PRIVATE).getBoolean("uhd", true) : launch >= 3;
         cam.fps = launch == 0 ? getPreferences(MODE_PRIVATE).getInt("fps", 60) : launch % 2 == 0 ? 60 : 30;
@@ -305,6 +307,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         paused = findViewById(R.id.paused);
         if (cam.nightCap == null) modeNight.setVisibility(View.GONE);
         ultra.setOnClickListener(v -> cam.setUltraRes(!cam.ultraRes));
+        raw.setOnClickListener(v -> {
+            boolean on = !cam.raw;
+            cam.setRaw(on);
+            getPreferences(MODE_PRIVATE).edit().putBoolean("raw", on).apply();
+            onMessage(on ? "RAW: a DNG with each photo" : "RAW off");
+        });
         for (int i = 0; i < pills.length; i++) {
             int k = i;
             pills[i].setOnClickListener(v -> tapPill(k));
@@ -1027,6 +1035,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         ultra.setVisibility(cam.mode == Cam.PHOTO && !cam.front && cam.ultraAvailable(zoom) ? View.VISIBLE : View.GONE);
         ultra.setText(cam.ultraLabel(zoom));
         ultra.setTextColor(cam.ultraRes ? ACCENT : 0xFFFFFFFF);
+        raw.setVisibility(cam.rawAvailable() ? View.VISIBLE : View.GONE);
+        raw.setTextColor(cam.raw ? ACCENT : 0xFFFFFFFF);
     }
 
     private void refreshZoom() {

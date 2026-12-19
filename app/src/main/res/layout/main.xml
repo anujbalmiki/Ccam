@@ -69,6 +69,7 @@
         <TextView android:id="@+id/format" style="@style/TopText" android:contentDescription="Resolution and frame rate" android:text="4K\n60" />
         <TextView android:id="@+id/fxChip" style="@style/TopText" android:contentDescription="Timelapse speed or long exposure style" android:visibility="gone" />
         <TextView android:id="@+id/ultra" style="@style/TopText" android:contentDescription="50 megapixel photos" android:text="50M" android:visibility="gone" />
+        <TextView android:id="@+id/raw" style="@style/TopText" android:contentDescription="Save a RAW DNG with each photo" android:text="RAW" android:visibility="gone" />
         <TextView android:id="@+id/timer" style="@style/TopText" android:contentDescription="Self-timer" android:text="TIMER\nOFF" android:visibility="gone" />
     </LinearLayout>
 

@@ -16,7 +16,7 @@ A box is ticked only after the feature has been tested on the phone.
 - [x] Level and horizon guide (grid button: off, grid, grid + level; tilt response not yet checked by hand)
 
 ## Photo
-- [ ] RAW (DNG) capture in Pro mode
+- [x] RAW (DNG) capture in Pro mode (RAW chip in PRO photo: a 4096x3072 DNG next to each JPEG)
 - [x] Burst shooting by holding the shutter (about 4 fps, up to 50)
 - [x] Ultra-res from the telephoto's full sensor (10M chip from 3x: native 3648x2736)
 

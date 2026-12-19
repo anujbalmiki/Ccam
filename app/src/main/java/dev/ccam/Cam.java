@@ -170,7 +170,42 @@ final class Cam {
         public void onError(String message) {
             msg(message);
         }
+
+        @Override
+        public void onRaw(String error) {
+            Uri u = pendingRaw;
+            pendingRaw = null;
+            if (u == null) return;
+            if (error == null) publish(u);
+            else {
+                cr.delete(u, null, null);
+                msg(error);
+            }
+        }
     };
+
+    // PRO photo RAW: a DNG next to each JPEG, written by the core into a MediaStore file opened here.
+    volatile boolean raw;
+    private boolean rawStreaming; // the photo session has the RAW stream
+    private volatile Uri pendingRaw; // the DNG being written
+
+    /** RAW on, PRO photo, and a camera that lists RAW; not with 50M (max-res requests take only max-res streams). */
+    private boolean rawStream() {
+        return raw && rawAvailable() && !ultraMaxRes();
+    }
+
+    boolean rawAvailable() {
+        Bundle i = info;
+        return pro.on && mode == PHOTO && !front && i != null && i.getBoolean("raw");
+    }
+
+    void setRaw(boolean on) {
+        post(() -> {
+            raw = on;
+            if (opened && rawStream() != rawStreaming) configure();
+            changed();
+        });
+    }
 
     // Quiet camera sounds: the system's own sound files through Ccam's SoundPool at a fraction of the
     // system volume, so the shooter hears them and the room doesn't (MediaActionSound plays at full level).
@@ -518,7 +553,10 @@ final class Cam {
 
     /** PRO values changed in {@link #pro}. */
     void updatePro() {
-        post(this::repeat);
+        post(() -> {
+            if (opened && rawStream() != rawStreaming) configure(); // PRO on or off adds or drops the RAW stream
+            else repeat();
+        });
     }
 
     Bundle info() {
@@ -1006,6 +1044,7 @@ final class Cam {
         Size shown = video && g ? FHD : streamSize(0);
         main.post(() -> ui.onPreviewSize(shown, g));
         encSlot = -1;
+        rawStreaming = false;
         for (int s = 0; s < ready.length; s++) ready[s] = false;
         if (!g) { // the camera writes the window: wait until the UI has sized it (windowReady calls back)
             Surface w = previewSurface;
@@ -1058,10 +1097,12 @@ final class Cam {
             }
             Bundle p = params(s);
             if (!video && s == 0 && ultraMaxRes()) p.putIntArray("maxResOutputs", new int[]{1});
+            if (!video && s == 0 && rawStream()) p.putBoolean("raw", true);
             if (enc && encHdr) p.putBoolean("hlg10", true); // preview and encoder outputs in 10-bit HLG
             String err = core.configure(s, outs, p);
             if (mode == SLOWMO && slow() != null) SlowMo.logSession(slow(), err);
             if (err != null) return err;
+            if (p.getBoolean("raw")) rawStreaming = true;
         } catch (Exception e) {
             return e.getMessage();
         }
@@ -1608,12 +1649,33 @@ final class Cam {
             p.remove("region");
             p.putFloat("zoom", 1f);
         }
+        Uri dng = null;
         try {
-            String err = core.capture(0, p, maxRes ? new int[]{1} : new int[]{0, 1});
-            if (err != null) msg("Photo failed: " + err);
+            String err;
+            if (rawStreaming && !maxRes && pendingRaw == null) { // shortcut: a shot while the last DNG is still writing gets none
+                dng = insertPending("IMG_" + stamp() + ".dng", "image/x-adobe-dng",
+                        MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));
+                pendingRaw = dng;
+                try (ParcelFileDescriptor fd = cr.openFileDescriptor(dng, "w")) {
+                    err = core.captureRaw(0, p, new int[]{0, 1}, fd);
+                }
+            } else {
+                err = core.capture(0, p, maxRes ? new int[]{1} : new int[]{0, 1});
+            }
+            if (err != null) {
+                msg("Photo failed: " + err);
+                dropDng(dng);
+            }
         } catch (Exception e) {
             msg("Photo failed: " + e.getMessage());
+            dropDng(dng);
         }
+    }
+
+    private void dropDng(Uri dng) {
+        if (dng == null) return;
+        pendingRaw = null;
+        cr.delete(dng, null, null);
     }
 
     private void savePhoto(ImageReader reader) {

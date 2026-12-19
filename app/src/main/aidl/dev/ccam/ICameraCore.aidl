@@ -1,6 +1,7 @@
 package dev.ccam;
 
 import android.os.Bundle;
+import android.os.ParcelFileDescriptor;
 import android.view.Surface;
 import dev.ccam.ICameraCallback;
 
@@ -29,6 +30,12 @@ interface ICameraCore {
 
     /** One capture of one slot to the given output indices. Returns an error or null. */
     String capture(int slot, in Bundle params, in int[] targets) = 5;
+
+    /**
+     * capture() plus the slot's RAW stream (configured with params "raw"), written as a DNG into dng
+     * here (the capture result never leaves this process); ICameraCallback.onRaw reports the outcome.
+     */
+    String captureRaw(int slot, in Bundle params, in int[] targets, in ParcelFileDescriptor dng) = 7;
 
     /** Closes every session and camera. */
     void close() = 6;
