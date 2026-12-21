@@ -124,6 +124,14 @@ public class CameraCore extends ICameraCore.Stub {
                 Float mf = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
                 b.putFloat("minFocus", mf == null ? 0 : mf); // diopters; 0 = fixed focus
             }
+            Float near = c.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE);
+            b.putFloat("nearFocus", near == null ? 0 : near); // auto macro: closest focus in diopters, any camera
+            int fm = 0; // face detection for tracking: SIMPLE if listed, else FULL, else none
+            int[] faceModes = c.get(CameraCharacteristics.STATISTICS_INFO_AVAILABLE_FACE_DETECT_MODES);
+            for (int m : faceModes == null ? new int[0] : faceModes) {
+                if (m == CameraMetadata.STATISTICS_FACE_DETECT_MODE_SIMPLE || m == CameraMetadata.STATISTICS_FACE_DETECT_MODE_FULL && fm == 0) fm = m;
+            }
+            b.putInt("faceMode", fm);
             b.putBoolean("kelvin", contains(caps, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_POST_PROCESSING));
             b.putIntArray("awbModes", c.get(CameraCharacteristics.CONTROL_AWB_AVAILABLE_MODES));
             // ULTRA-RES: JPEG sizes that need SENSOR_PIXEL_MODE_MAXIMUM_RESOLUTION.
@@ -290,6 +298,7 @@ public class CameraCore extends ICameraCore.Stub {
             // Vendor keys (slow motion): log the first second of each session for debugging from logcat.
             CameraCaptureSession.CaptureCallback log = params.containsKey("vendor") && s != logged ? frameLog() : null;
             if (log != null) logged = s;
+            else if (params.getBoolean("watch")) log = watcher(slot);
             s.setRepeatingRequest(request(slot, params, targets).build(), log, h);
             return null;
         } catch (Exception e) {
@@ -520,6 +529,10 @@ public class CameraCore extends ICameraCore.Stub {
         if (p.getBoolean("precapture")) {
             b.set(CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER, CaptureRequest.CONTROL_AE_PRECAPTURE_TRIGGER_START);
         }
+        int fm = p.getInt("faces");
+        if (fm != 0) b.set(CaptureRequest.STATISTICS_FACE_DETECT_MODE, fm);
+        int[] crop = p.getIntArray("crop"); // tracking: a pan and extra zoom inside the zoomed view
+        if (crop != null) b.set(CaptureRequest.SCALER_CROP_REGION, new Rect(crop[0], crop[1], crop[2], crop[3]));
         int[] r = p.getIntArray("region"); // left, top, right, bottom in active-array pixels
         if (r != null) {
             MeteringRectangle[] m = {new MeteringRectangle(new Rect(r[0], r[1], r[2], r[3]), MeteringRectangle.METERING_WEIGHT_MAX - 1)};
@@ -566,6 +579,45 @@ public class CameraCore extends ICameraCore.Stub {
         Bundle v = p.getBundle("vendor"); // vendor tags by name, int32 values; an unknown name throws
         if (v != null) for (String k : v.keySet()) b.set(new CaptureRequest.Key<>(k, int[].class), v.getIntArray(k));
         return b;
+    }
+
+    private static final long WATCH_MS = 66;
+    private final long[] watched = new long[SLOTS]; // per slot, when the last result went out (repeat makes a new watcher each time)
+
+    /** Sends a slot's focus distance, AF state, active lens and faces to Ccam, at most every WATCH_MS. */
+    private CameraCaptureSession.CaptureCallback watcher(int slot) {
+        return new CameraCaptureSession.CaptureCallback() {
+            @Override
+            public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest r, TotalCaptureResult t) {
+                long now = android.os.SystemClock.uptimeMillis();
+                ICameraCallback cb = callback;
+                if (cb == null || now - watched[slot] < WATCH_MS) return;
+                watched[slot] = now;
+                Bundle b = new Bundle();
+                Float d = t.get(CaptureResult.LENS_FOCUS_DISTANCE);
+                if (d != null) b.putFloat("focusDist", d);
+                Integer af = t.get(CaptureResult.CONTROL_AF_STATE);
+                if (af != null) b.putInt("af", af);
+                String lens = t.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID);
+                if (lens != null) b.putString("lens", lens);
+                android.hardware.camera2.params.Face[] f = t.get(CaptureResult.STATISTICS_FACES);
+                if (f != null) {
+                    int[] out = new int[f.length * 4];
+                    for (int i = 0; i < f.length; i++) {
+                        Rect q = f[i].getBounds();
+                        out[4 * i] = q.left;
+                        out[4 * i + 1] = q.top;
+                        out[4 * i + 2] = q.right;
+                        out[4 * i + 3] = q.bottom;
+                    }
+                    b.putIntArray("faces", out);
+                }
+                try {
+                    cb.onResult(slot, b);
+                } catch (Exception ignored) {
+                }
+            }
+        };
     }
 
     /** Logs the first frame of a session and how many frames came in its first second. */

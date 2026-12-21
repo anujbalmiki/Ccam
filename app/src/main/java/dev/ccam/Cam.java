@@ -183,7 +183,280 @@ final class Cam {
                 msg(error);
             }
         }
+
+        @Override
+        public void onResult(int slot, Bundle r) {
+            post(() -> watched(slot, r));
+        }
     };
+
+    // ---- auto macro ------------------------------------------------------------------
+    // When the main lens sits at its closest focus, the ultrawide (which focuses much nearer) takes over,
+    // cropped to the same framing; it hands back once the subject is well beyond the main lens's limit.
+    static final int MACRO_AUTO = 0, MACRO_ON = 1, MACRO_OFF = 2;
+    private static final long MACRO_HOLD_MS = 700, MACRO_LEAVE_MS = 1000;
+    volatile int macroMode;
+    private volatile boolean macroNear; // auto: the subject is too close for the main lens
+    private long nearSince, farSince;
+
+    /** Back camera in Photo or Video at 1x to 3x, with an ultrawide that focuses nearer than the main lens. */
+    boolean macroAllowed() {
+        Bundle u = info(HIDDEN_IDS[ULTRA]), m = info(backId);
+        return extraLenses && !front && (mode == PHOTO || mode == VIDEO) && !pip && !dualLens && !ultraRes && !pro.on
+                && zoom >= LENS_FACTOR[MAIN] - 0.01f && zoom < LENS_FACTOR[TELE] - 0.01f
+                && u != null && m != null && u.getFloat("nearFocus") > m.getFloat("nearFocus");
+    }
+
+    /** The ultrawide stands in for close focus now. */
+    boolean macro() {
+        return macroAllowed() && (macroMode == MACRO_ON || macroMode == MACRO_AUTO && macroNear);
+    }
+
+    void setMacroMode(int m) {
+        post(() -> {
+            if (recording) {
+                msg("Stop recording to change macro");
+                changed();
+                return;
+            }
+            boolean was = macro();
+            macroMode = m;
+            macroNear = false;
+            if (opened && macro() != was) reopen();
+            changed();
+        });
+    }
+
+    /** Camera thread: a frame result from a watched slot. */
+    private void watched(int s, Bundle r) {
+        if (!opened || s >= ids.length) return;
+        watchMacro(s, r);
+        watchFaces(s, r);
+    }
+
+    private void watchMacro(int s, Bundle r) {
+        if (macroMode != MACRO_AUTO || !macroAllowed() || recording || s != 0 || !r.containsKey("focusDist")) {
+            nearSince = farSince = 0;
+            if (!macroAllowed()) macroNear = false;
+            return;
+        }
+        float d = r.getFloat("focusDist");
+        float mainNear = info(backId).getFloat("nearFocus");
+        long now = android.os.SystemClock.uptimeMillis();
+        boolean flip;
+        if (!macroNear) { // camera 4 reports the lens in use; the main lens parked at its limit means "too close"
+            String lens = r.getString("lens", ids[0]);
+            boolean stuck = backId.equals(lens) && d >= mainNear * 0.97f;
+            if (!stuck) nearSince = 0;
+            else if (nearSince == 0) nearSince = now;
+            flip = nearSince != 0 && now - nearSince >= MACRO_HOLD_MS;
+        } else { // on the ultrawide: back once the subject is far enough for the main lens to focus with room
+            boolean far = d < mainNear * 0.6f;
+            if (!far) farSince = 0;
+            else if (farSince == 0) farSince = now;
+            flip = farSince != 0 && now - farSince >= MACRO_LEAVE_MS;
+        }
+        if (!flip) return;
+        nearSince = farSince = 0;
+        macroNear = !macroNear;
+        Log.i("Ccam", "auto macro " + (macroNear ? "on" : "off") + " at " + d + " diopters");
+        reopen();
+        changed();
+    }
+
+    // ---- subject tracking (video) ------------------------------------------------------
+    // A crop inside the zoomed view (SCALER_CROP_REGION) that pans to the largest face and zooms in until it
+    // fills about TRACK_FILL of the frame height. Face boxes and the crop share the zoomed-view coordinates.
+    // TRACK_MIN: always a little zoom while a face is tracked, or the crop has no room to pan.
+    private static final float TRACK_FILL = 0.3f, TRACK_MIN = 1.25f, TRACK_MAX = 2.5f, TRACK_DEAD = 0.04f;
+    private static final long TRACK_STEP_MS = 33, TRACK_LOST_MS = 2000;
+    volatile boolean track;
+    private float goalX = 0.5f, goalY = 0.5f, goalZ = 1f, curX = 0.5f, curY = 0.5f, curZ = 1f; // fractions of the view; extra zoom
+    private long faceAt;
+    private boolean tickPosted;
+    private final Runnable trackTick = this::trackStep;
+
+    /** Plain video on one camera that can report faces. */
+    private boolean trackAllowed() {
+        Bundle i = opened && ids.length == 1 ? info(ids[0]) : null;
+        return track && mode == VIDEO && !dualLens && i != null && i.getInt("faceMode") != 0;
+    }
+
+    void setTrack(boolean on) {
+        post(() -> {
+            track = on;
+            goalX = goalY = curX = curY = 0.5f;
+            goalZ = curZ = 1f;
+            if (opened) repeat();
+            startTrackTick();
+            changed();
+        });
+    }
+
+    private void startTrackTick() {
+        if (track && !tickPosted && bg != null) {
+            tickPosted = true;
+            bg.postDelayed(trackTick, TRACK_STEP_MS);
+        }
+    }
+
+    private void watchFaces(int s, Bundle r) {
+        if (s != 0 || !trackAllowed()) return;
+        int[] f = r.getIntArray("faces");
+        int[] a = info(ids[0]).getIntArray("activeArray");
+        int best = -1;
+        long area = 0;
+        for (int k = 0; f != null && k + 3 < f.length; k += 4) {
+            long q = (long) (f[k + 2] - f[k]) * (f[k + 3] - f[k + 1]);
+            if (q > area) {
+                area = q;
+                best = k;
+            }
+        }
+        long now = android.os.SystemClock.uptimeMillis();
+        if (best < 0) {
+            if (now - faceAt > TRACK_LOST_MS) { // lost: ease back to the whole view
+                goalX = goalY = 0.5f;
+                goalZ = 1f;
+            }
+            return;
+        }
+        faceAt = now;
+        float x = (f[best] + f[best + 2]) / 2f / a[0], y = (f[best + 1] + f[best + 3]) / 2f / a[1];
+        // The 16:9 frame spans the array's width and 9/16 of it. Held upright, the frame's height is that width
+        // (sensor x runs top to bottom); held sideways, it's the 9/16. The face's larger side against it.
+        float frameH = deviceDeg % 180 == 0 ? a[0] : a[0] * 9 / 16f;
+        float size = Math.max(f[best + 2] - f[best], f[best + 3] - f[best + 1]) / frameH;
+        float z = Math.max(TRACK_MIN, Math.min(TRACK_MAX, TRACK_FILL / Math.max(size, 0.01f)));
+        if (Math.abs(x - goalX) > TRACK_DEAD || Math.abs(y - goalY) > TRACK_DEAD) { // small moves don't pan
+            goalX = x;
+            goalY = y;
+        }
+        if (Math.abs(z / goalZ - 1) > 0.12f) goalZ = z;
+    }
+
+    /** 30 times a second: ease the crop toward the goal and send it if it moved. */
+    private void trackStep() {
+        tickPosted = false;
+        if (!track) return;
+        if (!trackAllowed()) {
+            goalX = goalY = curX = curY = 0.5f;
+            goalZ = curZ = 1f;
+        } else {
+            float x = curX + (goalX - curX) * 0.08f, y = curY + (goalY - curY) * 0.08f, z = curZ + (goalZ - curZ) * 0.05f;
+            boolean moved = Math.abs(x - curX) > 0.0005f || Math.abs(y - curY) > 0.0005f || Math.abs(z - curZ) > 0.0005f;
+            curX = x;
+            curY = y;
+            curZ = z;
+            if (moved) repeat();
+        }
+        startTrackTick();
+    }
+
+    /** The tracking crop in active-array pixels, or null for the whole view. */
+    private int[] trackCrop(Bundle i) {
+        if (curZ < 1.001f && Math.abs(curX - 0.5f) < 0.001f && Math.abs(curY - 0.5f) < 0.001f) return null;
+        int[] a = i.getIntArray("activeArray");
+        float w = a[0] / curZ, h = a[1] / curZ;
+        float x = Math.max(0, Math.min(a[0] - w, curX * a[0] - w / 2)), y = Math.max(0, Math.min(a[1] - h, curY * a[1] - h / 2));
+        return new int[]{Math.round(x), Math.round(y), Math.round(x + w), Math.round(y + h)};
+    }
+
+    // ---- ultrawide and tele together ----------------------------------------------------
+    // Both lenses record at once, each straight into its own encoder: slot 0 (ultrawide) uses the usual
+    // encoder and recorder, slot 1 (tele, the preview's inset) these. No camera or zoom changes mid-clip.
+    volatile boolean dualLens;
+    private Surface encoder2;
+    private Size enc2Size;
+    private MediaRecorder recorder2;
+    private Uri rec2Uri;
+    private ParcelFileDescriptor rec2Pfd;
+
+    void setDualLens(boolean on) {
+        post(() -> {
+            if (dualLens == on) return;
+            if (recording) {
+                msg("Stop recording to change wide and tele");
+                changed();
+                return;
+            }
+            if (on && (!extraLenses || mode != VIDEO)) {
+                msg("Wide and tele together needs the back lenses in Video");
+                changed();
+                return;
+            }
+            dualLens = on;
+            if (on) {
+                pip = false;
+                front = false;
+            }
+            zoom = on ? LENS_FACTOR[ULTRA] : 1f; // each lens at its own 1x
+            focus = null;
+            reopen();
+            changed();
+        });
+    }
+
+    private void releaseEncoder2() {
+        if (encoder2 == null) return;
+        encoder2.release();
+        encoder2 = null;
+    }
+
+    /** The tele's recorder on encoder2; sound if possible, silent if a second microphone user is refused. */
+    private void startSecond() {
+        try {
+            rec2Uri = insertPending("VID_" + stamp() + "_TELE.mp4", "video/mp4",
+                    MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));
+            rec2Pfd = cr.openFileDescriptor(rec2Uri, "rw");
+            try {
+                recorder2 = newRecorder(audio, rec2Pfd.getFileDescriptor(), recDeg, encoder2);
+                recorder2.start();
+            } catch (Exception e) {
+                if (recorder2 != null) recorder2.release();
+                Log.i("Ccam", "tele recorder with sound failed, silent: " + e);
+                recorder2 = newRecorder(false, rec2Pfd.getFileDescriptor(), recDeg, encoder2);
+                recorder2.start();
+            }
+        } catch (Exception e) {
+            if (recorder2 != null) recorder2.release();
+            recorder2 = null;
+            closePfd2();
+            if (rec2Uri != null) cr.delete(rec2Uri, null, null);
+            rec2Uri = null;
+            msg("Tele clip failed: " + e.getMessage());
+        }
+    }
+
+    /** Stops and keeps the tele clip (its feed already stopped). */
+    private void finishSecond() {
+        if (recorder2 == null) return;
+        boolean ok = true;
+        try {
+            recorder2.stop();
+        } catch (RuntimeException e) {
+            ok = false;
+        }
+        recorder2.release();
+        recorder2 = null;
+        closePfd2();
+        Uri u = rec2Uri;
+        rec2Uri = null;
+        if (!ok) cr.delete(u, null, null);
+        else if (windFilter()) {
+            Location l = location;
+            Portrait.EXEC.execute(() -> saveFiltered(u, l));
+        } else publish(u);
+    }
+
+    private void closePfd2() {
+        if (rec2Pfd == null) return;
+        try {
+            rec2Pfd.close();
+        } catch (Exception ignored) {
+        }
+        rec2Pfd = null;
+    }
 
     // PRO photo RAW: a DNG next to each JPEG, written by the core into a MediaStore file opened here.
     volatile boolean raw;
@@ -298,6 +571,7 @@ final class Cam {
             hdrNote = null; // after a pause the toast says again why a clip is SDR
             useCore();
             open();
+            startTrackTick();
         });
     }
 
@@ -421,6 +695,8 @@ final class Cam {
             if (recording || exposing || mode == m || (m == NIGHT && nightCap == null)) return;
             mode = m;
             video = m == VIDEO || m == TIMELAPSE || m == SLOWMO;
+            if (m != VIDEO) dualLens = false;
+            macroNear = false;
             if (!video || m == SLOWMO) pip = false;
             if (m == NIGHT || m == SLOWMO) front = false;
             if (m != PHOTO && m != VIDEO) pro.on = false; // PRO overlays PHOTO or VIDEO only
@@ -444,6 +720,14 @@ final class Cam {
     void switchCamera() {
         post(() -> {
             if (mode == NIGHT) return;
+            if (dualLens) { // the selfie camera leaves wide and tele
+                if (recording) {
+                    msg("Stop recording to change wide and tele");
+                    changed();
+                    return;
+                }
+                dualLens = false;
+            }
             if (mode == SLOWMO) { // the selfie camera has no slow motion modes
                 msg(SlowMo.MAIN_ONLY);
                 changed();
@@ -486,6 +770,10 @@ final class Cam {
                 return;
             }
             pip = on;
+            if (on && dualLens) {
+                dualLens = false;
+                zoom = 1f;
+            }
             reopen();
             changed();
         });
@@ -616,7 +904,7 @@ final class Cam {
         if (zoomQueued.getAndSet(true)) return;
         post(() -> {
             zoomQueued.set(false);
-            if (mode == NIGHT) return; // shortcut: the night extension runs at 1x
+            if (mode == NIGHT || dualLens) return; // shortcut: the night extension runs at 1x; wide and tele stay at their own 1x
             float[] r = zoomRange();
             float to = Math.max(r[0], Math.min(r[1], zoomTarget));
             if (!Float.isNaN(glideTo)) {
@@ -822,6 +1110,10 @@ final class Cam {
             return inset ? new Plan(new String[]{frontId, backId}, new float[]{1, 1}, new boolean[]{true, false}, 1)
                     : new Plan(new String[]{frontId}, new float[]{1}, new boolean[]{true}, -1);
         }
+        if (dualLens && extraLenses && video) { // ultrawide full screen, tele as the inset, each its own clip
+            return new Plan(new String[]{HIDDEN_IDS[ULTRA], HIDDEN_IDS[TELE]}, new float[]{LENS_FACTOR[ULTRA], LENS_FACTOR[TELE]}, new boolean[2], 1);
+        }
+        if (macro()) return new Plan(new String[]{HIDDEN_IDS[ULTRA]}, new float[]{LENS_FACTOR[ULTRA]}, new boolean[]{false}, -1);
         String back = backId;
         float f = 1;
         // ULTRA-RES takes the lens's own camera (one lens by zoom, below), not camera 4. At 3x and up that is
@@ -906,6 +1198,12 @@ final class Cam {
                 msg("Picture-in-picture isn't available here");
                 changed();
                 open();
+            } else if (dualLens) {
+                dualLens = false;
+                zoom = 1f;
+                msg("Wide and tele together isn't available here: " + err);
+                changed();
+                open();
             } else {
                 msg("Camera failed: " + err);
             }
@@ -955,6 +1253,7 @@ final class Cam {
     }
 
     private void releaseEncoder() {
+        releaseEncoder2();
         if (encoder == null) return;
         encoder.release();
         encoder = null;
@@ -971,8 +1270,8 @@ final class Cam {
      */
     private boolean direct() {
         // Lens pair at 1080p: GL records what the preview shows (aligned crossfade, no cut). 4K stays direct: GL is too slow there.
-        boolean pairGl = ids.length == 2 && !uhd;
-        return recording ? !glClip && !front : video && !front && pipSlot < 0 && !pairGl;
+        boolean pairGl = ids.length == 2 && pipSlot < 0 && !uhd;
+        return recording ? !glClip && !front : video && !front && (pipSlot < 0 || dualLens) && !pairGl;
     }
 
     private Size clipSize() {
@@ -988,7 +1287,8 @@ final class Cam {
      * shortcut: the limit is hard-coded from this phone; read the tag per lens to support others.
      */
     private boolean eisFits() {
-        return fps <= 30 || clipSize() != UHD;
+        // The ultrawide and tele stabilize only up to 1080p (wide and tele record them direct).
+        return clipSize() != UHD || fps <= 30 && !dualLens;
     }
 
     private void noteEis() {
@@ -1001,6 +1301,28 @@ final class Cam {
      * the cameras that held the old one are closed (openDevices).
      */
     private String prepareEncoder() {
+        String err = prepareMainEncoder();
+        if (err != null || !dualLens || !direct()) {
+            if (!recording) releaseEncoder2();
+            return err;
+        }
+        if (encoder2 != null && encSize.equals(enc2Size)) return null;
+        releaseEncoder2();
+        File f = new File(ctx.getCacheDir(), "init2.mp4");
+        try (RandomAccessFile raf = new RandomAccessFile(f, "rw")) {
+            encoder2 = MediaCodec.createPersistentInputSurface();
+            enc2Size = encSize;
+            newRecorder(false, raf.getFD(), 0, encoder2).release();
+            return null;
+        } catch (Exception e) {
+            releaseEncoder2();
+            return "tele encoder: " + e.getMessage();
+        } finally {
+            f.delete();
+        }
+    }
+
+    private String prepareMainEncoder() {
         Size want = recording ? encSize : clipSize();
         boolean h = recording ? encHdr : hdrClip(want);
         if (encoder != null && encDirect == direct() && want.equals(encSize) && encHdr == h) return null;
@@ -1013,14 +1335,14 @@ final class Cam {
             encDirect = direct();
             encHdr = h;
             // A throwaway recorder gives the surface its size and format before a camera sees it.
-            newRecorder(false, raf.getFD(), 0).release();
+            newRecorder(false, raf.getFD(), 0, encoder).release();
             return null;
         } catch (Exception e) {
             releaseEncoder();
             if (h && !recording) { // the encoder refused Main10 after all: SDR until HDR is toggled
                 Log.i("Ccam", "Main10 recorder failed: " + e);
                 hdrFailed = true;
-                return prepareEncoder();
+                return prepareMainEncoder();
             }
             return "encoder: " + e.getMessage();
         } finally {
@@ -1117,6 +1439,8 @@ final class Cam {
                 outs = new Surface[]{in, jpeg.getSurface()};
             } else if (enc) {
                 outs = new Surface[]{in, encoder};
+            } else if (dualLens && s == pipSlot && encoder2 != null) {
+                outs = new Surface[]{in, encoder2};
             } else {
                 outs = new Surface[]{in};
             }
@@ -1279,6 +1603,12 @@ final class Cam {
             return p;
         }
         p.putFloat("zoom", slotZoom(s));
+        if (s == 0 && (macroMode == MACRO_AUTO && macroAllowed() || trackAllowed())) p.putBoolean("watch", true);
+        if (s == 0 && trackAllowed()) {
+            p.putInt("faces", i.getInt("faceMode"));
+            int[] c = trackCrop(i);
+            if (c != null) p.putIntArray("crop", c);
+        }
         if (flat && video && !hdr) p.putBoolean("flat", true);
         if (focus != null) p.putIntArray("region", focusRegion(i, isFront[s]));
         // Video: a tap focuses once and holds, so continuous AF can't hunt mid-clip. Photo keeps continuous AF.
@@ -1348,7 +1678,8 @@ final class Cam {
 
     private void repeatSlot(int s) {
         try {
-            boolean both = s == encSlot && recording || s == 0 && exposing; // output 1: encoder or long-exposure reader
+            // output 1: encoder, long-exposure reader, or the tele's own encoder
+            boolean both = s == encSlot && recording || s == 0 && exposing || dualLens && s == pipSlot && recording && recorder2 != null;
             int[] targets = both ? new int[]{0, 1} : new int[]{0};
             Bundle p = params(s);
             String err = core.repeat(s, p, targets);
@@ -1423,7 +1754,7 @@ final class Cam {
         return front ? (sensorDeg - deviceDeg + 360) % 360 : (sensorDeg + deviceDeg) % 360;
     }
 
-    private MediaRecorder newRecorder(boolean withAudio, FileDescriptor fd, int deg) throws Exception {
+    private MediaRecorder newRecorder(boolean withAudio, FileDescriptor fd, int deg, Surface input) throws Exception {
         MediaRecorder r = new MediaRecorder(ctx);
         boolean lapse = mode == TIMELAPSE;
         if (lapse || mode == SLOWMO) withAudio = false; // time-lapse and slow motion clips are silent
@@ -1468,7 +1799,7 @@ final class Cam {
             r.setOrientationHint(Gl.hint(deg));
             Location l = location;
             if (l != null) r.setLocation((float) l.getLatitude(), (float) l.getLongitude());
-            r.setInputSurface(encoder);
+            r.setInputSurface(input);
             r.prepare();
             return r;
         } catch (Exception e) {
@@ -1503,9 +1834,11 @@ final class Cam {
         recDeg = deviceDeg;
         Log.i("Ccam", "clip " + (glClip ? "GL" : "direct") + " " + encSize + "@" + fps + " cameras " + Arrays.toString(ids));
         if (!startSegment()) return;
+        if (dualLens && encoder2 != null) startSecond();
         recording = true;
         playSound(startSound);
         // The cameras are already streaming: no session change, no warm-up.
+        if (recorder2 != null) repeatSlot(pipSlot);
         if (encSlot >= 0) repeatSlot(encSlot); // one more target on the same request
         else gl.setEncoder(encoder, recDeg); // selfie or inset: GL composites the clip
         main.post(() -> ui.onRecording(true));
@@ -1517,7 +1850,7 @@ final class Cam {
             recUri = insertPending("VID_" + stamp() + ".mp4", "video/mp4",
                     MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));
             recPfd = cr.openFileDescriptor(recUri, "rw");
-            recorder = newRecorder(audio, recPfd.getFileDescriptor(), recDeg);
+            recorder = newRecorder(audio, recPfd.getFileDescriptor(), recDeg, encoder);
             recorder.start();
             if (mode == SLOWMO) Log.i(SlowMo.TAG, "recorder started");
             return true;
@@ -1560,8 +1893,10 @@ final class Cam {
         }
         // Stop feeding the encoder before stopping it.
         if (encSlot >= 0) repeatSlot(encSlot);
+        if (recorder2 != null && pipSlot >= 0) repeatSlot(pipSlot);
         gl.setEncoder(null, 0);
         finishSegment();
+        finishSecond();
         playSound(stopSound); // after the recorder stopped, so the clip doesn't record it
         List<Uri> clip = new ArrayList<>(parts);
         parts.clear();

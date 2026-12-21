@@ -53,7 +53,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private SurfaceView preview;
     private Overlay overlay;
     private ImageView torch, stab, grid, pip, shutter, gallery, switchCam;
-    private TextView format, recTime, modeVideo, modePhoto, modePro, modeNight, modeMore, ultra, raw, hint, timer;
+    private TextView format, recTime, modeVideo, modePhoto, modePro, modeNight, modeMore, ultra, raw, macro, hint, timer;
     private int timerSec, countdown;
     private android.widget.GridLayout morePanel;
     private View zoomBar, fBar;
@@ -72,7 +72,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private EffectModes fx;
     // Idle pause: no input for IDLE_MS closes the cameras behind the "paused" overlay.
     private View paused;
-    private TextView smoothZoom, qualityTile, codecTile, hdrTile, flatTile, windTile, micTile;
+    private TextView smoothZoom, wideTeleTile, trackTile, qualityTile, codecTile, hdrTile, flatTile, windTile, micTile;
     private boolean asleep, swallow;
     private long lastInput;
     private final Runnable idleCheck = this::idleCheck;
@@ -111,6 +111,13 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         morePanel = findViewById(R.id.morePanel);
         ultra = findViewById(R.id.ultra);
         raw = findViewById(R.id.raw);
+        macro = findViewById(R.id.macro);
+        macro.setOnClickListener(v -> { // AUTO, ON, OFF
+            int m = (cam.macroMode + 1) % 3;
+            cam.setMacroMode(m);
+            getPreferences(MODE_PRIVATE).edit().putInt("macro", m).apply();
+            onMessage(new String[]{"Macro auto: the ultrawide takes over up close", "Macro on: ultrawide close focus", "Macro off"}[m]);
+        });
         hint = findViewById(R.id.hint);
         timer = findViewById(R.id.timer);
         timer.setOnClickListener(v -> {
@@ -137,6 +144,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         cam.flat = getPreferences(MODE_PRIVATE).getBoolean("flat", false);
         cam.wind = getPreferences(MODE_PRIVATE).getBoolean("wind", false);
         cam.micType = getPreferences(MODE_PRIVATE).getInt("mic", 0);
+        cam.macroMode = getPreferences(MODE_PRIVATE).getInt("macro", Cam.MACRO_AUTO) % 3;
+        cam.track = getPreferences(MODE_PRIVATE).getBoolean("track", false);
         int launch = getPreferences(MODE_PRIVATE).getInt("format", 0); // 0: the last used, else FHD30, FHD60, 4K30, 4K60
         cam.uhd = launch == 0 ? getPreferences(MODE_PRIVATE).getBoolean("uhd", true) : launch >= 3;
         cam.fps = launch == 0 ? getPreferences(MODE_PRIVATE).getInt("fps", 60) : launch % 2 == 0 ? 60 : 30;
@@ -211,6 +220,20 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             refresh();
         });
         ((View) smoothZoom.getParent()).setContentDescription("Smooth lens zoom at 60 fps (uses more power)");
+        wideTeleTile = moreTile("WIDE +\nTELE", R.drawable.ic_wide_tele, () -> {
+            boolean on = !cam.dualLens;
+            if (on) setMode(Cam.VIDEO);
+            cam.setDualLens(on);
+            onMessage(on ? "Ultrawide and tele: two clips at once" : "Wide and tele off");
+        });
+        ((View) wideTeleTile.getParent()).setContentDescription("Record ultrawide and tele at once, a clip each");
+        trackTile = moreTile("TRACK", R.drawable.ic_track, () -> {
+            boolean on = !cam.track;
+            cam.setTrack(on);
+            getPreferences(MODE_PRIVATE).edit().putBoolean("track", on).apply();
+            onMessage(on ? "Tracking: video frames and follows the main face" : "Tracking off");
+        });
+        ((View) trackTile.getParent()).setContentDescription("Video follows the main face");
         qualityTile = moreTile("QUALITY", R.drawable.ic_quality, () -> {
             if (cam.recording) return;
             cam.quality = (cam.quality + 1) % Cam.QUALITY.length;
@@ -799,7 +822,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         fx.refresh();
         Bundle info = cam.info();
         refreshUltra();
-        zoomBar.setVisibility(night ? View.INVISIBLE : View.VISIBLE);
+        zoomBar.setVisibility(night || cam.dualLens ? View.INVISIBLE : View.VISIBLE);
         proPanel.sync();
         switchCam.setVisibility(night ? View.INVISIBLE : View.VISIBLE);
         modes.setVisibility(rec ? View.INVISIBLE : View.VISIBLE);
@@ -816,6 +839,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         micTile.setText("MIC\n" + micLabel(cam.micType));
         micTile.setTextColor(cam.micType != 0 ? ACCENT : 0xFFFFFFFF);
         hdrTile.setText(cam.hdr ? "HDR\nON" : "HDR\nOFF");
+        wideTeleTile.setText(cam.dualLens ? "WIDE + TELE\nON" : "WIDE + TELE\nOFF");
+        wideTeleTile.setTextColor(cam.dualLens ? ACCENT : 0xFFFFFFFF);
+        trackTile.setText(cam.track ? "TRACK\nON" : "TRACK\nOFF");
+        trackTile.setTextColor(cam.track ? ACCENT : 0xFFFFFFFF);
         hdrTile.setTextColor(cam.hdr ? ACCENT : 0xFFFFFFFF);
         refreshScopes();
         zoom = cam.zoomGoal(); // mid lens pair change the camera is still at the old zoom
@@ -977,6 +1004,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         ultra.setTextColor(cam.ultraRes ? ACCENT : 0xFFFFFFFF);
         raw.setVisibility(cam.rawAvailable() ? View.VISIBLE : View.GONE);
         raw.setTextColor(cam.raw ? ACCENT : 0xFFFFFFFF);
+        // MACRO: shown where it can work; accent while the ultrawide stands in, dim when off.
+        int mm = cam.macroMode;
+        macro.setVisibility(cam.macroAllowed() || cam.macro() ? View.VISIBLE : View.GONE);
+        macro.setText(mm == Cam.MACRO_OFF ? "MACRO\nOFF" : mm == Cam.MACRO_ON ? "MACRO\nON" : cam.macro() ? "MACRO" : "MACRO\nAUTO");
+        macro.setTextColor(cam.macro() ? ACCENT : 0xFFFFFFFF);
+        macro.setAlpha(mm == Cam.MACRO_OFF ? 0.5f : 1f);
     }
 
     private void refreshZoom() {
