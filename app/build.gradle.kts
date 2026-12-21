@@ -8,7 +8,11 @@ android {
     compileSdkMinor = 2
 
     defaultConfig {
-        applicationId = "dev.ccam"
+        // On the Edge 60 Pro the HAL gates the hidden lenses (ultrawide 2, tele 3, logical 4) by package
+        // name (vendor.camera.aux.packagelist). Using an allowlisted name opens them in-process, so no
+        // Shizuku is needed. shortcut: Moto-only and collides if the real MotCamera3 is ever installed;
+        // probe the allowlist per device before reusing this.
+        applicationId = "com.motorola.camera3"
         minSdk = 33
         targetSdk = 36
         versionCode = 3
@@ -28,9 +32,6 @@ android {
 }
 
 dependencies {
-    val shizuku = "13.1.5"
-    implementation("dev.rikka.shizuku:api:$shizuku")
-    implementation("dev.rikka.shizuku:provider:$shizuku")
     implementation("com.google.zxing:core:3.5.4")
     implementation("com.google.android.gms:play-services-mlkit-document-scanner:16.0.0")
     // Portrait: subject segmentation (Play services model), selfie segmentation as the bundled fallback.

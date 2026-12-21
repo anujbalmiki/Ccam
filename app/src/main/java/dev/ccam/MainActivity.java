@@ -40,14 +40,11 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-import rikka.shizuku.Shizuku;
-
 public class MainActivity extends Activity implements SurfaceHolder.Callback, Cam.Listener {
     private static final int ACCENT = 0xFFA8C7FA;
-    private static final int SHIZUKU_REQUEST = 7;
-    // Zoom pills, relative to the main lens. 0.5 needs Shizuku; without it 2 and 3 are digital zoom.
+    // Zoom pills, relative to the main lens; the HAL switches physical lenses by zoom.
     private static final float[] PILLS = {0.5f, 1f, 2f, 3f};
-    private static final long IDLE_MS = 60_000, BIND_TIMEOUT_MS = 3000;
+    private static final long IDLE_MS = 60_000;
 
     private final Handler main = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -70,7 +67,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private int ev;
     private float evDrag;
     private long recStart;
-    private boolean askedPermissions, askedShizuku, coreBound, bindRetried;
+    private boolean askedPermissions;
     private OrientationEventListener orientation;
     private EffectModes fx;
     // Idle pause: no input for IDLE_MS closes the cameras behind the "paused" overlay.
@@ -79,74 +76,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private boolean asleep, swallow;
     private long lastInput;
     private final Runnable idleCheck = this::idleCheck;
-
-    private Shizuku.UserServiceArgs coreArgs;
-    private final ServiceConnection coreConn = new ServiceConnection() {
-        @Override
-        public void onServiceConnected(ComponentName name, IBinder binder) {
-            if (binder == null || !binder.pingBinder()) return; // the bind timeout retries
-            main.removeCallbacks(bindTimeout);
-            bindRetried = false;
-            cam.setRemote(ICameraCore.Stub.asInterface(binder));
-        }
-
-        @Override
-        public void onServiceDisconnected(ComponentName name) { // Shizuku also calls this on binder death
-            coreBound = false; // Shizuku has dropped this binding; a restarted Shizuku may bind afresh
-            cam.setRemote(null);
-            rebindShizuku();
-        }
-    };
-    private final Runnable bindTimeout = this::rebindShizuku;
-    private AlertDialog shizukuDialog;
-    private final Shizuku.OnBinderReceivedListener shizukuReady = () -> {
-        bindRetried = false;
-        bindShizuku();
-        main.post(() -> { if (shizukuDialog != null) shizukuDialog.dismiss(); });
-    };
-
-    /** Once per launch: Shizuku is off, or Ccam was denied, so the hidden lenses are unavailable. */
-    private void askShizuku() {
-        if (isFinishing() || shizukuDialog != null && shizukuDialog.isShowing()) return;
-        boolean running = Shizuku.pingBinder();
-        String title, text;
-        if (!running) {
-            title = "Turn on Shizuku";
-            text = "Ccam uses Shizuku to reach the ultrawide and telephoto lenses and to record 4K60 on every lens. "
-                    + "Start Shizuku, then come back. Without it, only the main and front cameras work.";
-        } else if (!Shizuku.isPreV11() && Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED
-                && Shizuku.shouldShowRequestPermissionRationale()) {
-            title = "Allow Ccam in Shizuku";
-            text = "Ccam was denied Shizuku access. In Shizuku, open Authorized applications and turn on Ccam.";
-        } else {
-            return; // running and allowed, or the permission request is already showing
-        }
-        shizukuDialog = new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle(title)
-                .setMessage(text)
-                .setPositiveButton("Open Shizuku", (d, w) -> openShizuku())
-                .setNegativeButton("Not now", null)
-                .show();
-    }
-
-    private void openShizuku() {
-        Intent i = null;
-        // The official app or a fork under another package name: whichever handles Shizuku's permission request.
-        for (android.content.pm.ResolveInfo r : getPackageManager().queryIntentActivities(
-                new Intent("moe.shizuku.privileged.api.intent.action.REQUEST_PERMISSION"), 0)) {
-            i = getPackageManager().getLaunchIntentForPackage(r.activityInfo.packageName);
-            if (i != null) break;
-        }
-        if (i == null) i = new Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/download/"));
-        try {
-            startActivity(i);
-        } catch (android.content.ActivityNotFoundException e) {
-            Toast.makeText(this, "Install Shizuku from shizuku.rikka.app", Toast.LENGTH_LONG).show();
-        }
-    }
-    private final Shizuku.OnRequestPermissionResultListener shizukuPermission = (code, result) -> {
-        if (code == SHIZUKU_REQUEST && result == PackageManager.PERMISSION_GRANTED) bindShizuku();
-    };
 
     @Override
     protected void onCreate(Bundle state) {
@@ -380,57 +309,14 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             }
         };
 
-        coreArgs = new Shizuku.UserServiceArgs(new ComponentName(BuildConfig.APPLICATION_ID, CameraCore.class.getName()))
-                .daemon(false)
-                .processNameSuffix("camera")
-                .debuggable(BuildConfig.DEBUG)
-                // Changes with every install, so Shizuku replaces a service left running from the old APK.
-                .version((int) (new java.io.File(getPackageCodePath()).lastModified() / 1000));
-        Shizuku.addRequestPermissionResultListener(shizukuPermission);
-        Shizuku.addBinderReceivedListenerSticky(shizukuReady);
-        main.postDelayed(this::askShizuku, 1500); // the binder usually arrives within moments of launch
-
         loadLastCapture();
         refresh();
     }
 
     @Override
     protected void onDestroy() {
-        Shizuku.removeBinderReceivedListener(shizukuReady);
-        Shizuku.removeRequestPermissionResultListener(shizukuPermission);
         main.removeCallbacksAndMessages(null);
-        if (coreBound && Shizuku.pingBinder()) Shizuku.unbindUserService(coreArgs, coreConn, true);
         super.onDestroy();
-    }
-
-    /** Connect the Shizuku camera service if Shizuku runs and Ccam may use it. Without it: main and selfie only. */
-    private void bindShizuku() {
-        if (coreBound || !Shizuku.pingBinder() || Shizuku.isPreV11()) return;
-        if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-            if (!askedShizuku && !Shizuku.shouldShowRequestPermissionRationale()) {
-                askedShizuku = true;
-                Shizuku.requestPermission(SHIZUKU_REQUEST);
-            }
-            return;
-        }
-        coreBound = true;
-        Shizuku.bindUserService(coreArgs, coreConn);
-        main.postDelayed(bindTimeout, BIND_TIMEOUT_MS);
-    }
-
-    /**
-     * The bind didn't connect in time, or the service died: drop it (remove=true also kills a stale
-     * one, e.g. left over from before an update) and bind again. Once per connect; a second slow
-     * bind is left pending. shortcut: a service that connects and then dies every time rebinds
-     * forever, a few seconds apart; add a retry cap if that ever shows up.
-     */
-    private void rebindShizuku() {
-        main.removeCallbacks(bindTimeout);
-        if (bindRetried) return;
-        bindRetried = true;
-        if (coreBound && Shizuku.pingBinder()) Shizuku.unbindUserService(coreArgs, coreConn, true);
-        coreBound = false;
-        bindShizuku();
     }
 
     @Override
@@ -498,7 +384,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         }
         // Portrait blur runs on its own thread after the shot, so closing the camera can't cut it.
         asleep = true;
-        cam.stop(); // closes every camera, the Shizuku process's too, and the GL stage
+        cam.stop(); // closes every camera and the GL stage
         orientation.disable();
         overlay.sense(false);
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); // the screen may time out too

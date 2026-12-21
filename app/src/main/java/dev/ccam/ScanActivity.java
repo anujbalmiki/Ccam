@@ -178,7 +178,7 @@ public class ScanActivity extends Activity implements SurfaceHolder.Callback {
         retry();
     }
 
-    // MainActivity's camera (in the Shizuku process) may still be closing when we open; retry a few times.
+    // MainActivity's camera may still be closing when we open; retry a few times.
     private void retry() {
         if (!resumed) return;
         if (retries++ < 6) preview.postDelayed(this::openCamera, 400);

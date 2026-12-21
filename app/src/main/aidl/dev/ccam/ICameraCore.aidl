@@ -6,11 +6,11 @@ import android.view.Surface;
 import dev.ccam.ICameraCallback;
 
 /**
- * Camera device control for up to two cameras at once ("slots"). Runs in Ccam's process, or as
- * shell through Shizuku for the hidden lenses.
+ * Camera device control for up to two cameras at once ("slots"). Runs in Ccam's own process; the
+ * allowlisted package name gives it the hidden lenses. (AIDL is kept as the in-process interface.)
  */
 interface ICameraCore {
-    /** Shizuku calls this when it stops the user service. */
+    /** Releases the core's camera thread. */
     void destroy() = 16777114;
 
     /** Characteristics Ccam needs for one camera id, or null if this process can't see it. */

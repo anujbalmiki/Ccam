@@ -10,13 +10,6 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-feature android:name="android.hardware.camera" />
 
-    <queries>
-        <!-- Shizuku and its forks (other package names) all answer this action. -->
-        <intent>
-            <action android:name="moe.shizuku.privileged.api.intent.action.REQUEST_PERMISSION" />
-        </intent>
-    </queries>
-
     <application
         android:icon="@mipmap/ic_launcher"
         android:label="Ccam"
@@ -53,14 +46,5 @@
         <meta-data
             android:name="com.google.mlkit.vision.DEPENDENCIES"
             android:value="subject_segment" />
-
-        <!-- Lets Shizuku hand Ccam its binder; needed for the extra lenses. -->
-        <provider
-            android:name="rikka.shizuku.ShizukuProvider"
-            android:authorities="${applicationId}.shizuku"
-            android:enabled="true"
-            android:exported="true"
-            android:multiprocess="false"
-            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
     </application>
 </manifest>

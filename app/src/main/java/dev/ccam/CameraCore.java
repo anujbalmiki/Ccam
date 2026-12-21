@@ -1,9 +1,6 @@
 package dev.ccam;
 
-import android.content.AttributionSource;
 import android.content.Context;
-import android.content.ContextWrapper;
-import android.content.pm.ApplicationInfo;
 import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.hardware.camera2.CameraCaptureSession;
@@ -39,22 +36,18 @@ import android.util.Size;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Owns up to two CameraDevices (slots) and their sessions. One class, two homes:
- * - {@link #local(Context)}: inside Ccam, sees the cameras Android gives normal apps (main, selfie).
- * - no-arg constructor: Shizuku runs it as the shell user, which holds SYSTEM_CAMERA and can open
- *   the hidden ultrawide and telephoto.
+ * Owns up to two CameraDevices (slots) and their sessions. {@link #local(Context)} runs it inside
+ * Ccam; the app's allowlisted package name lets this in-process CameraManager open the hidden
+ * ultrawide, telephoto and combined lenses alongside the main and selfie cameras.
  * Surfaces come from Ccam (preview, encoder, JPEG reader); only camera control lives here.
  */
 public class CameraCore extends ICameraCore.Stub {
-    private static final int SHELL_UID = 2000;
     private static final long WAIT_S = 5;
 
     private final CameraManager cm;
@@ -74,11 +67,6 @@ public class CameraCore extends ICameraCore.Stub {
     private volatile CameraCaptureSession ending;
     private volatile CountDownLatch endIdle, endClosed;
     private CameraCaptureSession logged; // repeat: the session whose frames frameLog already watches
-
-    /** Shizuku user service entry point: runs as shell. */
-    public CameraCore() {
-        this(shellCameraManager());
-    }
 
     static CameraCore local(Context ctx) {
         return new CameraCore(ctx.getSystemService(CameraManager.class));
@@ -509,6 +497,8 @@ public class CameraCore extends ICameraCore.Stub {
         for (int t : targets) b.addTarget(outputs[slot][t]);
         b.set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO);
         if (p.containsKey("af")) b.set(CaptureRequest.CONTROL_AF_MODE, p.getInt("af"));
+        if (p.getBoolean("afHold")) b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_AUTO);
+        if (p.getBoolean("afTrigger")) b.set(CaptureRequest.CONTROL_AF_TRIGGER, CaptureRequest.CONTROL_AF_TRIGGER_START);
         int fps = p.getInt("fps");
         if (fps > 0) b.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, new Range<>(fps, fps));
         if (p.containsKey("stab")) {
@@ -618,74 +608,5 @@ public class CameraCore extends ICameraCore.Stub {
             out[2 * i + 1] = sizes[i].getHeight();
         }
         return out;
-    }
-
-    /**
-     * A CameraManager that identifies as com.android.shell, for use inside the shell process
-     * Shizuku starts. Same approach as scrcpy's camera mirroring.
-     */
-    private static CameraManager shellCameraManager() {
-        try {
-            if (Looper.getMainLooper() == null) Looper.prepareMainLooper();
-            Class<?> atClass = Class.forName("android.app.ActivityThread");
-            Constructor<?> ctor = atClass.getDeclaredConstructor();
-            ctor.setAccessible(true);
-            Object at = ctor.newInstance();
-            Field cur = atClass.getDeclaredField("sCurrentActivityThread");
-            cur.setAccessible(true);
-            cur.set(null, at);
-            Context system = (Context) atClass.getDeclaredMethod("getSystemContext").invoke(at);
-
-            Context shell = new ContextWrapper(system) {
-                @Override
-                public String getPackageName() {
-                    return "com.android.shell";
-                }
-
-                @Override
-                public String getOpPackageName() {
-                    return "com.android.shell";
-                }
-
-                @Override
-                public AttributionSource getAttributionSource() {
-                    return new AttributionSource.Builder(SHELL_UID).setPackageName("com.android.shell").build();
-                }
-
-                @Override
-                public int getDeviceId() {
-                    return 0;
-                }
-
-                @Override
-                public Context getApplicationContext() {
-                    return this;
-                }
-            };
-
-            // CameraManager asks ActivityThread for the current app, so give it one.
-            Class<?> bindClass = Class.forName("android.app.ActivityThread$AppBindData");
-            Constructor<?> bindCtor = bindClass.getDeclaredConstructor();
-            bindCtor.setAccessible(true);
-            Object bind = bindCtor.newInstance();
-            ApplicationInfo ai = new ApplicationInfo();
-            ai.packageName = "com.android.shell";
-            ai.uid = SHELL_UID;
-            Field appInfo = bindClass.getDeclaredField("appInfo");
-            appInfo.setAccessible(true);
-            appInfo.set(bind, ai);
-            Field bound = atClass.getDeclaredField("mBoundApplication");
-            bound.setAccessible(true);
-            bound.set(at, bind);
-            Field initial = atClass.getDeclaredField("mInitialApplication");
-            initial.setAccessible(true);
-            initial.set(at, android.app.Instrumentation.newApplication(android.app.Application.class, shell));
-
-            Constructor<CameraManager> cmCtor = CameraManager.class.getDeclaredConstructor(Context.class);
-            cmCtor.setAccessible(true);
-            return cmCtor.newInstance(shell);
-        } catch (Exception e) {
-            throw new IllegalStateException("shell camera setup failed", e);
-        }
     }
 }

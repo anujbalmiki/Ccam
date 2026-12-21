@@ -46,8 +46,8 @@ import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * App-side engine: settings, recording, photos and storage. All camera-device work goes through
- * {@link ICameraCore}, either the in-process one or the Shizuku one (which adds the hidden lenses).
+ * App-side engine: settings, recording, photos and storage. All camera-device work goes through the
+ * in-process {@link ICameraCore}; the app's allowlisted package name gives it the hidden lenses.
  * Camera work runs on one background thread; settings fields are read by the UI.
  *
  * Usually the camera writes the preview window itself (as in the old VCam). Video sessions also hold
@@ -59,15 +59,14 @@ import java.util.concurrent.atomic.AtomicBoolean;
  * for the selfie segments of a back clip. Up to two cameras run at once ("slots"): a lens pair for smooth zoom at
  * 60 fps, or a camera plus a selfie inset. The frame rate is locked (min = max).
  *
- * Back camera plan:
- * - 30 fps video and photos with Shizuku: camera 4, which hands off between lenses by zoom.
- * - 60 fps video with Shizuku: one lens by zoom; a lens change reopens (short freeze). With
- *   {@link #lensPair} (smooth zoom, more power): two lenses at once, (main, tele) or (ultra, main);
- *   the preview crossfades to the lens that fits the zoom. A 1080p clip is drawn by GL like the
- *   preview (same crossfade, one segment; a pair change is a short freeze, as in a selfie clip). A 4K
- *   clip is direct and cuts when the encoder moves to the other lens.
- *   Camera 4 crashes the HAL at 60 fps.
- * - Without Shizuku: the main lens only.
+ * Back camera plan (on a device that exposes the hidden lenses; else the main lens only):
+ * - 30 fps video and photos: camera 4, which hands off between lenses by zoom.
+ * - 60 fps video: one lens by zoom; a lens change reopens (short freeze). With {@link #lensPair}
+ *   (smooth zoom, more power): two lenses at once, (main, tele) or (ultra, main); the preview
+ *   crossfades to the lens that fits the zoom. A 1080p clip is drawn by GL like the preview (same
+ *   crossfade, one segment; a pair change is a short freeze, as in a selfie clip). A 4K clip is
+ *   direct and cuts when the encoder moves to the other lens. Camera 4 crashes the HAL at 60 fps,
+ *   so 60 fps opens the physical lenses directly instead.
  */
 final class Cam {
     interface Listener {
@@ -138,7 +137,6 @@ final class Cam {
 
     private final String backId, frontId;
     private CameraCore local;
-    private volatile ICameraCore remote;
     private ICameraCore core;
     private volatile Gl gl;
     private volatile Surface previewSurface; // kept so a restarted GL stage finds the window
@@ -165,6 +163,7 @@ final class Cam {
     private boolean encDirect; // the encoder surface was made for a camera producer, else for GL
     private ImageReader jpeg;
     private float[] focus; // last tap, as a fraction of the preview
+    private int afTriggered; // bit per slot: its session already focused once on the held tap
     private final Runnable swap = this::moveEncoder;
 
     private final ICameraCallback.Stub coreCallback = new ICameraCallback.Stub() {
@@ -268,19 +267,21 @@ final class Cam {
         this.ctx = ctx;
         this.ui = ui;
         this.cr = ctx.getContentResolver();
-        String b = "0", f = "1";
+        // First back and first front camera. Since the allowlisted package also lists the hidden lenses
+        // (2 ultrawide, 3 tele, 4 combined), take the first of each facing, not "any after 0".
+        String b = null, f = null;
         try {
             CameraManager cm = ctx.getSystemService(CameraManager.class);
             for (String id : cm.getCameraIdList()) {
                 Integer facing = cm.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING);
                 if (facing == null) continue;
-                if (facing == CameraCharacteristics.LENS_FACING_BACK && b.equals("0")) b = id;
-                if (facing == CameraCharacteristics.LENS_FACING_FRONT) f = id;
+                if (facing == CameraCharacteristics.LENS_FACING_BACK && b == null) b = id;
+                if (facing == CameraCharacteristics.LENS_FACING_FRONT && f == null) f = id;
             }
         } catch (Exception ignored) {
         }
-        backId = b;
-        frontId = f;
+        backId = b != null ? b : "0";
+        frontId = f != null ? f : "1";
         nightCap = NightCapture.create(ctx, backId, this);
     }
 
@@ -295,7 +296,7 @@ final class Cam {
         bg = new Handler(thread.getLooper());
         bg.post(() -> {
             hdrNote = null; // after a pause the toast says again why a clip is SDR
-            useCore(remote);
+            useCore();
             open();
         });
     }
@@ -351,29 +352,14 @@ final class Cam {
         return exposing || bursting || (nightCap != null && nightCap.busy);
     }
 
-    /** Shizuku service connected (or gone, with null; Shizuku reports binder death that way too): switch cores and reopen. */
-    void setRemote(ICameraCore r) {
-        remote = r;
-        post(() -> {
-            if (recording) stopRecording();
-            closeCamera();
-            useCore(remote);
-            open();
-            changed();
-        });
-    }
-
-    private void useCore(ICameraCore r) {
+    /** One in-process core. The allowlisted package name opens the hidden lenses here; extraLenses is set
+     *  only when the device actually exposes ultrawide, tele and the combined camera. */
+    private void useCore() {
         infos.clear();
-        if (r != null) {
-            core = r;
-            extraLenses = info(HIDDEN_IDS[ULTRA]) != null && info(HIDDEN_IDS[TELE]) != null && info(COMBINED_ID) != null;
-            info(backId); // the 50M chip asks about the main camera even while photos use the combined one
-        } else {
-            if (local == null) local = CameraCore.local(ctx);
-            core = local;
-            extraLenses = false;
-        }
+        if (local == null) local = CameraCore.local(ctx);
+        core = local;
+        extraLenses = info(HIDDEN_IDS[ULTRA]) != null && info(HIDDEN_IDS[TELE]) != null && info(COMBINED_ID) != null;
+        info(backId); // the 50M chip asks about the main camera even while photos use the combined one
     }
 
     private Bundle info(String id) {
@@ -725,6 +711,7 @@ final class Cam {
         post(() -> {
             if (!opened) return;
             focus = new float[]{nx, ny};
+            afTriggered = 0;
             repeat();
         });
     }
@@ -1113,6 +1100,7 @@ final class Cam {
     /** enc: the session also writes the encoder surface (output 1), targeted while recording. */
     private String configureSlot(int s, boolean enc) {
         ready[s] = false;
+        afTriggered &= ~(1 << s); // a new session starts unfocused
         if (encSlot == s) encSlot = -1;
         Size size = streamSize(s);
         try {
@@ -1293,6 +1281,8 @@ final class Cam {
         p.putFloat("zoom", slotZoom(s));
         if (flat && video && !hdr) p.putBoolean("flat", true);
         if (focus != null) p.putIntArray("region", focusRegion(i, isFront[s]));
+        // Video: a tap focuses once and holds, so continuous AF can't hunt mid-clip. Photo keeps continuous AF.
+        if (focus != null && video && has(i.getIntArray("afModes"), CaptureRequest.CONTROL_AF_MODE_AUTO)) p.putBoolean("afHold", true);
         if (s == fitSlot(true)) pro.apply(p); // manual values belong to the lens on screen
         return p;
     }
@@ -1359,7 +1349,14 @@ final class Cam {
     private void repeatSlot(int s) {
         try {
             boolean both = s == encSlot && recording || s == 0 && exposing; // output 1: encoder or long-exposure reader
-            String err = core.repeat(s, params(s), both ? new int[]{0, 1} : new int[]{0});
+            int[] targets = both ? new int[]{0, 1} : new int[]{0};
+            Bundle p = params(s);
+            String err = core.repeat(s, p, targets);
+            if (err == null && p.getBoolean("afHold") && (afTriggered & 1 << s) == 0) {
+                afTriggered |= 1 << s;
+                p.putBoolean("afTrigger", true); // focus once on the tap; AUTO then holds the lens there
+                err = core.capture(s, p, targets);
+            }
             if (err != null && mode == SLOWMO && !recording) fallback(err); // the HAL refused the slow motion request
             else if (err != null) msg("Preview failed: " + err);
         } catch (Exception e) {
