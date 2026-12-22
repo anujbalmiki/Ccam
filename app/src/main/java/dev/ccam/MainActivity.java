@@ -44,6 +44,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private static final int ACCENT = 0xFFA8C7FA;
     // Zoom pills, relative to the main lens; the HAL switches physical lenses by zoom.
     private static final float[] PILLS = {0.5f, 1f, 2f, 3f};
+    // Moment: classic focal lengths (35 mm equivalent; the main lens is 24 mm) as zoom stops.
+    private static final int[] MOMENT_MM = {24, 35, 50, 85};
+
+    private float stop(int i) {
+        return cam.moment ? MOMENT_MM[i] / 24f : PILLS[i];
+    }
     private static final long IDLE_MS = 60_000;
 
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -52,8 +58,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private AspectFrame frame;
     private SurfaceView preview;
     private Overlay overlay;
-    private ImageView torch, stab, grid, pip, shutter, gallery, switchCam;
-    private TextView format, recTime, modeVideo, modePhoto, modePro, modeNight, modeMore, ultra, raw, macro, hint, timer;
+    private ImageView torch, sheetButton, shutter, gallery, switchCam;
+    private TextView format, recTime, modeVideo, modePhoto, modePro, modeNight, modeMore, macroBadge, hint;
     private int timerSec, countdown;
     private android.widget.GridLayout morePanel;
     private View zoomBar, fBar;
@@ -72,7 +78,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private EffectModes fx;
     // Idle pause: no input for IDLE_MS closes the cameras behind the "paused" overlay.
     private View paused;
-    private TextView smoothZoom, wideTeleTile, trackTile, qualityTile, codecTile, hdrTile, flatTile, windTile, micTile;
+    private TextView wideTeleTile;
+    private QuickSheet sheet;
+    private View sheetPanel;
     private boolean asleep, swallow;
     private long lastInput;
     private final Runnable idleCheck = this::idleCheck;
@@ -97,9 +105,9 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         preview = findViewById(R.id.preview);
         overlay = findViewById(R.id.overlay);
         torch = findViewById(R.id.torch);
-        stab = findViewById(R.id.stab);
-        grid = findViewById(R.id.grid);
-        pip = findViewById(R.id.pip);
+        sheetButton = findViewById(R.id.sheetButton);
+        sheetPanel = findViewById(R.id.quickSheet);
+        macroBadge = findViewById(R.id.macroBadge);
         format = findViewById(R.id.format);
         recTime = findViewById(R.id.recTime);
         modes = findViewById(R.id.modes);
@@ -109,29 +117,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         modeNight = findViewById(R.id.modeNight);
         modeMore = findViewById(R.id.modeMore);
         morePanel = findViewById(R.id.morePanel);
-        ultra = findViewById(R.id.ultra);
-        raw = findViewById(R.id.raw);
-        macro = findViewById(R.id.macro);
-        macro.setOnClickListener(v -> { // AUTO, ON, OFF
-            int m = (cam.macroMode + 1) % 3;
-            cam.setMacroMode(m);
-            getPreferences(MODE_PRIVATE).edit().putInt("macro", m).apply();
-            onMessage(new String[]{"Macro auto: the ultrawide takes over up close", "Macro on: ultrawide close focus", "Macro off"}[m]);
-        });
         hint = findViewById(R.id.hint);
-        timer = findViewById(R.id.timer);
-        timer.setOnClickListener(v -> {
-            timerSec = timerSec == 0 ? 3 : timerSec == 3 ? 10 : 0;
-            refresh();
-        });
         zoomBar = findViewById(R.id.zoomBar);
+        dial = findViewById(R.id.zoomDial);
+        dial.setAnchor(zoomBar);
         fBar = findViewById(R.id.fBar);
         fLabel = findViewById(R.id.fLabel);
         shutter = findViewById(R.id.shutter);
         gallery = findViewById(R.id.gallery);
         switchCam = findViewById(R.id.switchCam);
         pills = new TextView[]{findViewById(R.id.z0), findViewById(R.id.z1), findViewById(R.id.z2), findViewById(R.id.z3)};
-        rotating = new View[]{torch, stab, grid, pip, format, gallery, switchCam, pills[0], pills[1], pills[2], pills[3], ultra, timer};
+        rotating = new View[]{torch, sheetButton, format, gallery, switchCam, pills[0], pills[1], pills[2], pills[3]};
         gallery.setClipToOutline(true);
 
         cam = new Cam(this, this);
@@ -156,16 +152,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             if (cam.video) cam.setTorch(!cam.torch);
             else cam.setFlash((cam.flash + 1) % 3);
         });
-        stab.setOnClickListener(v -> cam.setStab(!cam.stab));
-        grid.setOnClickListener(v -> { // cycles off, grid, grid + level
-            boolean lvl = overlay.grid && !overlay.level;
-            overlay.grid = !overlay.grid || lvl;
-            overlay.level = lvl;
-            overlay.sense(lvl);
-            getPreferences(MODE_PRIVATE).edit().putBoolean("grid", overlay.grid).putBoolean("level", lvl).apply();
-            overlay.invalidate();
-            refresh();
-        });
+        sheetButton.setOnClickListener(v -> showSheet(sheetPanel.getVisibility() != View.VISIBLE));
         format.setOnClickListener(v -> showFormats(formatPanel.getVisibility() != View.VISIBLE));
         formatPanel = findViewById(R.id.formatPanel);
         fmtOptions = new TextView[]{findViewById(R.id.fmtFhd), findViewById(R.id.fmtUhd), findViewById(R.id.fmt30), findViewById(R.id.fmt60)};
@@ -175,10 +162,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         fmtOptions[1].setOnClickListener(v -> pickFormat(true, cam.fps));
         fmtOptions[2].setOnClickListener(v -> pickFormat(cam.uhd, 30));
         fmtOptions[3].setOnClickListener(v -> pickFormat(cam.uhd, 60));
-        pip.setOnClickListener(v -> {
-            cam.setPip(!cam.pip);
-            onMessage(cam.pip ? "Dual video off" : "Dual video: front and back together");
-        });
         modeVideo.setOnClickListener(v -> setMode(Cam.VIDEO));
         modePhoto.setOnClickListener(v -> setMode(Cam.PHOTO));
         proPanel = new ProPanel(findViewById(R.id.proPanel), cam);
@@ -201,99 +184,45 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             }
         });
         modeMore.setOnClickListener(v -> showMore(morePanel.getVisibility() != View.VISIBLE));
-        moreTile("DUAL\nVIDEO", R.drawable.ic_pip, () -> {
+        // MORE holds modes only; settings live in the quick settings sheet.
+        moreTile("Dual video", R.drawable.ic_pip, () -> {
             setMode(Cam.VIDEO);
             cam.setPip(true);
             onMessage("Dual video: front and back together");
         });
-        moreTile("SCAN", R.drawable.ic_scan, () -> startActivity(new Intent(this, ScanActivity.class)));
-        moreTile("PANORAMA", R.drawable.ic_pano, () -> startActivity(new Intent(this, PanoramaActivity.class)));
-        moreTile("TIMELAPSE", R.drawable.ic_lapse, () -> setMode(Cam.TIMELAPSE));
-        moreTile("SLOW\nMOTION", R.drawable.ic_slowmo, () -> setMode(Cam.SLOWMO));
-        moreTile("TILT-SHIFT", R.drawable.ic_tilt, () -> setMode(Cam.TILT));
-        moreTile("LONG\nEXPOSURE", R.drawable.ic_long, () -> setMode(Cam.LONG_EXP));
-        smoothZoom = moreTile("SMOOTH\nZOOM", R.drawable.ic_lenses, () -> {
-            boolean on = !cam.lensPair;
-            cam.setLensPair(on);
-            getPreferences(MODE_PRIVATE).edit().putBoolean("lensPair", on).apply();
-            onMessage(on ? "Smooth lens zoom at 60 fps on, uses more power" : "Smooth lens zoom off, saves power");
-            refresh();
-        });
-        ((View) smoothZoom.getParent()).setContentDescription("Smooth lens zoom at 60 fps (uses more power)");
-        wideTeleTile = moreTile("WIDE +\nTELE", R.drawable.ic_wide_tele, () -> {
+        wideTeleTile = moreTile("Wide + tele", R.drawable.ic_wide_tele, () -> {
             boolean on = !cam.dualLens;
             if (on) setMode(Cam.VIDEO);
             cam.setDualLens(on);
             onMessage(on ? "Ultrawide and tele: two clips at once" : "Wide and tele off");
         });
         ((View) wideTeleTile.getParent()).setContentDescription("Record ultrawide and tele at once, a clip each");
-        trackTile = moreTile("TRACK", R.drawable.ic_track, () -> {
-            boolean on = !cam.track;
-            cam.setTrack(on);
-            getPreferences(MODE_PRIVATE).edit().putBoolean("track", on).apply();
-            onMessage(on ? "Tracking: video frames and follows the main face" : "Tracking off");
+        moreTile("Stage", R.drawable.ic_stage, () -> {
+            if (cam.mode != Cam.VIDEO) setMode(Cam.PHOTO);
+            cam.setStage(true);
+            onMessage("Stage: tele, metered for the lit centre");
         });
-        ((View) trackTile.getParent()).setContentDescription("Video follows the main face");
-        qualityTile = moreTile("QUALITY", R.drawable.ic_quality, () -> {
-            if (cam.recording) return;
-            cam.quality = (cam.quality + 1) % Cam.QUALITY.length;
-            getPreferences(MODE_PRIVATE).edit().putInt("quality", cam.quality).apply();
-            onMessage(new String[]{"Highest bitrate, best detail", "Standard bitrate, about 60% of the size",
-                    "Small files, about 30% of the size"}[cam.quality]);
-            refresh();
+        moreTile("Moment", R.drawable.ic_moment, () -> {
+            setMode(Cam.PHOTO);
+            cam.setMoment(true);
+            onMessage("Moment: 24, 35, 50 and 85 mm, snap focus in quick settings");
         });
-        codecTile = moreTile("CODEC", R.drawable.ic_codec, () -> {
-            if (cam.recording) return;
-            cam.avc = !cam.avc;
-            getPreferences(MODE_PRIVATE).edit().putBoolean("avc", cam.avc).apply();
-            onMessage(cam.avc ? "H.264: plays everywhere, bigger files" : "HEVC: smaller files at the same quality");
-            refresh();
-        });
-        hdrTile = moreTile("HDR", R.drawable.ic_hdr, () -> {
-            boolean on = !cam.hdr;
-            cam.setHdr(on);
-            getPreferences(MODE_PRIVATE).edit().putBoolean("hdr", on).apply();
-            onMessage(on ? "HDR video on: 10-bit HLG on the back camera" : "HDR video off");
-            refresh();
-        });
-        ((View) hdrTile.getParent()).setContentDescription("HDR video, 10-bit HLG");
-        flatTile = moreTile("FLAT", R.drawable.ic_flat, () -> {
-            boolean on = !cam.flat;
-            cam.setFlat(on);
-            getPreferences(MODE_PRIVATE).edit().putBoolean("flat", on).apply();
-            onMessage(on ? "Flat profile: low contrast for grading (not with HDR)" : "Flat profile off");
-            refresh();
-        });
-        ((View) flatTile.getParent()).setContentDescription("Flat colour profile for video");
-        windTile = moreTile("WIND", R.drawable.ic_mic, () -> {
-            cam.wind = !cam.wind;
-            getPreferences(MODE_PRIVATE).edit().putBoolean("wind", cam.wind).apply();
-            onMessage(cam.wind ? "Wind filter: cuts rumble below 120 Hz after each clip" : "Wind filter off");
-            refresh();
-        });
-        ((View) windTile.getParent()).setContentDescription("Wind noise filter for video sound");
-        micTile = moreTile("MIC", R.drawable.ic_mic, () -> {
-            if (cam.recording) return;
-            cam.micType = nextMic(cam.micType);
-            getPreferences(MODE_PRIVATE).edit().putInt("mic", cam.micType).apply();
-            onMessage("Microphone: " + micLabel(cam.micType));
-            refresh();
-        });
-        ((View) micTile.getParent()).setContentDescription("Microphone for video");
-        scopeTiles();
-        moreTile("SETTINGS", R.drawable.ic_settings, () -> startActivity(new Intent(this, SettingsActivity.class)));
+        moreTile("Panorama", R.drawable.ic_pano, () -> startActivity(new Intent(this, PanoramaActivity.class)));
+        moreTile("Scan", R.drawable.ic_scan, () -> startActivity(new Intent(this, ScanActivity.class)));
+        moreTile("Time-lapse", R.drawable.ic_lapse, () -> setMode(Cam.TIMELAPSE));
+        moreTile("Slow motion", R.drawable.ic_slowmo, () -> setMode(Cam.SLOWMO));
+        moreTile("Tilt-shift", R.drawable.ic_tilt, () -> setMode(Cam.TILT));
+        moreTile("Long exposure", R.drawable.ic_long, () -> setMode(Cam.LONG_EXP));
+        scopes = findViewById(R.id.scopes);
+        scopes.watch(preview);
+        for (int k = 0; k < Scopes.KEYS.length; k++) scopes.on[k] = getPreferences(MODE_PRIVATE).getBoolean(Scopes.KEYS[k], false);
+        buildSheet();
         paused = findViewById(R.id.paused);
         if (cam.nightCap == null) modeNight.setVisibility(View.GONE);
-        ultra.setOnClickListener(v -> cam.setUltraRes(!cam.ultraRes));
-        raw.setOnClickListener(v -> {
-            boolean on = !cam.raw;
-            cam.setRaw(on);
-            getPreferences(MODE_PRIVATE).edit().putBoolean("raw", on).apply();
-            onMessage(on ? "RAW: a DNG with each photo" : "RAW off");
-        });
         for (int i = 0; i < pills.length; i++) {
             int k = i;
             pills[i].setOnClickListener(v -> tapPill(k));
+            pills[i].setOnTouchListener(pillDrag);
         }
         shutter.setOnClickListener(v -> pressShutter());
         // Hold in Photo: a burst until release. Not taken (other modes, timer): the release is a normal click.
@@ -351,7 +280,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         cam.soundVolume = SettingsActivity.VOLUMES[p.getInt("sound", 2)];
         volumeKeys = p.getBoolean("volumeKeys", true);
         overlay.grid = p.getBoolean("grid", true);
-        overlay.level = overlay.grid && p.getBoolean("level", false);
+        overlay.level = p.getBoolean("level", false);
         overlay.invalidate();
         refresh();
         wake();
@@ -550,13 +479,6 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     }
 
     /** The next microphone choice: Android's choice, then each connected input type. */
-    private int nextMic(int type) {
-        int k = 0;
-        for (int i = 0; i < Cam.MIC_TYPES.length; i++) if (Cam.MIC_TYPES[i] == type) k = i + 1;
-        for (int i = k; i < Cam.MIC_TYPES.length; i++) if (cam.micDevice(Cam.MIC_TYPES[i]) != null) return Cam.MIC_TYPES[i];
-        return 0;
-    }
-
     private static String micLabel(int type) {
         for (int i = 0; i < Cam.MIC_TYPES.length; i++) if (Cam.MIC_TYPES[i] == type) return Cam.MIC_NAMES[i];
         return "AUTO";
@@ -618,7 +540,12 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
 
     private void setMode(int m) {
         showMore(false);
-        if (cam.recording || cam.mode == m) return;
+        if (cam.recording) return;
+        if (cam.mode == m) { // PHOTO or VIDEO again: out of Stage or Moment
+            cam.setStage(false);
+            cam.setMoment(false);
+            return;
+        }
         evBase = null;
         overlay.setLocked(false);
         coverPreview();
@@ -665,7 +592,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private void showFormats(boolean on) {
         on &= !cam.recording;
         if (on == (formatPanel.getVisibility() == View.VISIBLE)) return;
-        if (on) showMore(false);
+        if (on) {
+            showMore(false);
+            showSheet(false);
+        }
         reveal(formatPanel, on, 8);
     }
 
@@ -676,9 +606,63 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     private void tapPill(int i) {
         // Glide the zoom; the engine hands off between lenses (camera 4 at 30 fps, a lens pair at 60).
         if (zoomAnim != null) zoomAnim.cancel();
-        zoomAnim = android.animation.ValueAnimator.ofFloat(zoom, PILLS[i]).setDuration(300);
+        zoomAnim = android.animation.ValueAnimator.ofFloat(zoom, stop(i)).setDuration(300);
         zoomAnim.addUpdateListener(a -> setZoom((float) a.getAnimatedValue()));
         zoomAnim.start();
+    }
+
+    // ---- zoom dial: drag sideways on the pills and the dial turns under the finger (its rim follows it) ----
+
+    private ZoomDial dial;
+    private float dragX, dragZoom;
+    private boolean dragging;
+    private static final float[] DIAL_STOPS = {0.5f, 1, 2, 3, 5, 10, 20, 30, 40, 50}; // a haptic tick when crossing one
+
+    private final View.OnTouchListener pillDrag = (v, e) -> {
+        switch (e.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                dragX = e.getRawX();
+                dragging = false;
+                return false; // the pill still sees a plain tap
+            case MotionEvent.ACTION_MOVE: {
+                float dx = e.getRawX() - dragX;
+                if (!dragging) {
+                    if (Math.abs(dx) < android.view.ViewConfiguration.get(this).getScaledTouchSlop()) return false;
+                    dragging = true; // from here the drag is the dial's: the pill gets a cancel, so no click
+                    MotionEvent c = MotionEvent.obtain(e);
+                    c.setAction(MotionEvent.ACTION_CANCEL);
+                    v.onTouchEvent(c);
+                    c.recycle();
+                    v.getParent().requestDisallowInterceptTouchEvent(true);
+                    if (zoomAnim != null) zoomAnim.cancel();
+                    dragX = e.getRawX();
+                    dragZoom = zoom;
+                    dx = 0;
+                }
+                float before = zoom;
+                double deg = Math.toDegrees(-dx / dial.radius()); // finger left: higher values come under the pointer
+                setZoom(dragZoom * (float) Math.pow(2, deg / ZoomDial.DEG_PER_DOUBLING));
+                dialTick(before, zoom);
+                dial.show(zoom, cam.zoomRange());
+                return true;
+            }
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                if (!dragging) return false;
+                dragging = false;
+                dial.release();
+                return true;
+        }
+        return dragging;
+    };
+
+    private void dialTick(float a, float b) {
+        for (float m : DIAL_STOPS) {
+            if (a != b && (a - m) * (b - m) <= 0 && a != m) {
+                dial.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                return;
+            }
+        }
     }
 
     private void setZoom(float z) {
@@ -693,8 +677,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         ScaleGestureDetector scale = new ScaleGestureDetector(this, new ScaleGestureDetector.SimpleOnScaleGestureListener() {
             @Override
             public boolean onScale(ScaleGestureDetector d) {
+                float before = zoom;
                 setZoom(zoom * d.getScaleFactor());
+                dialTick(before, zoom);
+                if (zoomBar.getVisibility() == View.VISIBLE) dial.show(zoom, cam.zoomRange());
                 return true;
+            }
+
+            @Override
+            public void onScaleEnd(ScaleGestureDetector d) {
+                dial.release();
             }
         });
         GestureDetector gestures = new GestureDetector(this, new GestureDetector.SimpleOnGestureListener() {
@@ -761,8 +753,11 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             }
         });
         frame.setOnTouchListener((v, e) -> {
-            if (formatPanel.getVisibility() == View.VISIBLE) { // a touch outside the picker closes it
-                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) showFormats(false);
+            if (formatPanel.getVisibility() == View.VISIBLE || sheetPanel.getVisibility() == View.VISIBLE) { // a touch outside closes it
+                if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    showFormats(false);
+                    showSheet(false);
+                }
                 return true;
             }
             scale.onTouchEvent(e);
@@ -775,20 +770,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         boolean video = cam.video, rec = cam.recording;
         int vis = video ? View.VISIBLE : View.GONE;
         int formats = video && cam.mode != Cam.SLOWMO ? View.VISIBLE : View.GONE; // slow motion: its own chip, no EIS, no inset
-        torch.setVisibility(cam.mode == Cam.NIGHT ? View.GONE : View.VISIBLE);
-        stab.setVisibility(formats);
+        torch.setVisibility(cam.mode == Cam.NIGHT ? View.INVISIBLE : View.VISIBLE);
         format.setVisibility(formats);
         torch.setImageResource(video ? (cam.torch ? R.drawable.ic_flash_on : R.drawable.ic_flash_off)
                 : cam.flash == 1 ? R.drawable.ic_flash_auto : cam.flash == 2 ? R.drawable.ic_flash_on : R.drawable.ic_flash_off);
-        timer.setVisibility(!video && cam.mode != Cam.LONG_EXP ? View.VISIBLE : View.GONE);
-        timer.setText("TIMER\n" + (timerSec == 0 ? "OFF" : timerSec + "s"));
-        timer.setTextColor(timerSec != 0 ? ACCENT : 0xFFFFFFFF);
-        stab.setImageResource(cam.stab ? R.drawable.ic_stab_on : R.drawable.ic_stab_off);
-        grid.setAlpha(overlay.grid ? 1f : 0.5f);
-        if (overlay.level) grid.setColorFilter(ACCENT); // accent tint marks grid + level
-        else grid.clearColorFilter();
-        pip.setVisibility(formats);
-        pip.setAlpha(cam.pip ? 1f : 0.5f);
         String f = (cam.uhd ? "4K" : "FHD") + "\n" + cam.fps;
         if (cam.hdr) { // a small accent HDR line under the format
             android.text.SpannableString s = new android.text.SpannableString(f + "\nHDR");
@@ -804,21 +789,23 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         fmtOptions[2].setTextColor(cam.fps == 60 ? off : on);
         fmtOptions[3].setTextColor(cam.fps == 60 ? on : off);
         if (rec || formats != View.VISIBLE) showFormats(false);
-        // Settings that rebuild the session are locked while recording.
-        for (View v : new View[]{stab, format}) v.setAlpha(rec ? 0.35f : 1f);
+        if (rec) showSheet(false);
+        format.setAlpha(rec ? 0.35f : 1f); // settings that rebuild the session are locked while recording
+        sheetButton.setVisibility(rec ? View.INVISIBLE : View.VISIBLE);
         boolean night = cam.mode == Cam.NIGHT;
-        styleMode(modeVideo, cam.mode == Cam.VIDEO);
-        styleMode(modePhoto, cam.mode == Cam.PHOTO);
+        boolean extraMode = cam.stage || cam.moment; // shown on the MORE slot
+        styleMode(modeVideo, cam.mode == Cam.VIDEO && !extraMode);
+        styleMode(modePhoto, cam.mode == Cam.PHOTO && !extraMode);
         styleMode(modePro, cam.pro.on && !night);
         styleMode(modeNight, night);
         styleMode(findViewById(R.id.modePortrait), cam.mode == Cam.PORTRAIT);
         fBar.setVisibility(cam.mode == Cam.PORTRAIT ? View.VISIBLE : View.GONE);
         // A MORE mode takes the MORE slot's highlight and name, like the stock app.
         int m = cam.mode;
-        boolean more = m == Cam.TIMELAPSE || m == Cam.TILT || m == Cam.LONG_EXP || m == Cam.SLOWMO;
+        boolean more = m == Cam.TIMELAPSE || m == Cam.TILT || m == Cam.LONG_EXP || m == Cam.SLOWMO || extraMode;
         styleMode(modeMore, more);
-        modeMore.setText(m == Cam.TIMELAPSE ? "TIMELAPSE" : m == Cam.TILT ? "TILT-SHIFT" : m == Cam.LONG_EXP ? "LONG EXPOSURE"
-                : m == Cam.SLOWMO ? "SLOW MOTION" : "MORE");
+        modeMore.setText(cam.stage ? "Stage" : cam.moment ? "Moment" : m == Cam.TIMELAPSE ? "Time-lapse" : m == Cam.TILT ? "Tilt-shift"
+                : m == Cam.LONG_EXP ? "Long exposure" : m == Cam.SLOWMO ? "Slow motion" : "More");
         fx.refresh();
         Bundle info = cam.info();
         refreshUltra();
@@ -828,25 +815,161 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         modes.setVisibility(rec ? View.INVISIBLE : View.VISIBLE);
         shutter.setImageResource(!video ? R.drawable.shutter_photo
                 : rec ? R.drawable.shutter_stop : R.drawable.shutter_video);
-        smoothZoom.setText(cam.lensPair ? "SMOOTH ZOOM\nON" : "SMOOTH ZOOM\nOFF");
-        smoothZoom.setTextColor(cam.lensPair ? ACCENT : 0xFFFFFFFF);
-        qualityTile.setText("QUALITY\n" + Cam.QUALITY[cam.quality]);
-        codecTile.setText(cam.avc ? "CODEC\nH.264" : "CODEC\nHEVC");
-        flatTile.setText(cam.flat ? "FLAT\nON" : "FLAT\nOFF");
-        flatTile.setTextColor(cam.flat ? ACCENT : 0xFFFFFFFF);
-        windTile.setText(cam.wind ? "WIND\nON" : "WIND\nOFF");
-        windTile.setTextColor(cam.wind ? ACCENT : 0xFFFFFFFF);
-        micTile.setText("MIC\n" + micLabel(cam.micType));
-        micTile.setTextColor(cam.micType != 0 ? ACCENT : 0xFFFFFFFF);
-        hdrTile.setText(cam.hdr ? "HDR\nON" : "HDR\nOFF");
-        wideTeleTile.setText(cam.dualLens ? "WIDE + TELE\nON" : "WIDE + TELE\nOFF");
         wideTeleTile.setTextColor(cam.dualLens ? ACCENT : 0xFFFFFFFF);
-        trackTile.setText(cam.track ? "TRACK\nON" : "TRACK\nOFF");
-        trackTile.setTextColor(cam.track ? ACCENT : 0xFFFFFFFF);
-        hdrTile.setTextColor(cam.hdr ? ACCENT : 0xFFFFFFFF);
-        refreshScopes();
+        scopes.setActive(cam.video || cam.pro.on);
+        if (sheetPanel.getVisibility() == View.VISIBLE) sheet.refresh(); // showSheet refreshes it on opening
         zoom = cam.zoomGoal(); // mid lens pair change the camera is still at the old zoom
         refreshZoom();
+    }
+
+    // ---- quick settings sheet -------------------------------------------------------------
+
+    /** Every row reads its state live and shows only where it applies (photo, video, a mode, a connected mic). */
+    private void buildSheet() {
+        sheet = new QuickSheet(this, findViewById(R.id.quickBody));
+        android.content.SharedPreferences prefs = getPreferences(MODE_PRIVATE);
+        java.util.function.BooleanSupplier always = () -> true, video = () -> cam.video,
+                videoFull = () -> cam.video && cam.mode != Cam.SLOWMO; // slow motion has its own fixed format
+
+        sheet.section("Photo");
+        sheet.segmented("Timer", () -> new String[]{"Off", "3 s", "10 s"}, () -> timerSec == 0 ? 0 : timerSec == 3 ? 1 : 2,
+                i -> timerSec = new int[]{0, 3, 10}[i], () -> !cam.video && cam.mode != Cam.LONG_EXP && cam.mode != Cam.NIGHT);
+        sheet.segmented("Snap focus", () -> new String[]{"Auto", "1.5 m", "3 m", "6 m"}, () -> indexOf(Cam.SNAPS, cam.snap),
+                i -> cam.setSnap(Cam.SNAPS[i]), () -> cam.moment);
+        sheet.toggle("Full res", R.drawable.ic_quality, () -> cam.ultraRes, () -> cam.setUltraRes(!cam.ultraRes),
+                () -> cam.mode == Cam.PHOTO && !cam.front && cam.ultraAvailable(zoom));
+        sheet.toggle("RAW", R.drawable.ic_codec, () -> cam.raw, () -> {
+            cam.setRaw(!cam.raw);
+            prefs.edit().putBoolean("raw", !cam.raw).apply();
+        }, cam::rawAvailable);
+
+        sheet.section("Video");
+        sheet.segmented("Quality", () -> new String[]{"High", "Standard", "Small"}, () -> cam.quality, i -> {
+            if (cam.recording) return;
+            cam.quality = i;
+            prefs.edit().putInt("quality", i).apply();
+        }, video);
+        sheet.segmented("Codec", () -> new String[]{"HEVC", "H.264"}, () -> cam.avc ? 1 : 0, i -> {
+            if (cam.recording) return;
+            cam.avc = i == 1;
+            prefs.edit().putBoolean("avc", cam.avc).apply();
+        }, videoFull);
+        sheet.toggle("Stabilize", R.drawable.ic_stab_on, () -> cam.stab, () -> cam.setStab(!cam.stab), videoFull);
+        sheet.toggle("HDR", R.drawable.ic_hdr, () -> cam.hdr, () -> {
+            cam.setHdr(!cam.hdr);
+            prefs.edit().putBoolean("hdr", cam.hdr).apply();
+        }, videoFull);
+        sheet.toggle("Flat", R.drawable.ic_flat, () -> cam.flat, () -> {
+            cam.setFlat(!cam.flat);
+            prefs.edit().putBoolean("flat", !cam.flat).apply();
+        }, videoFull);
+        sheet.toggle("Smooth zoom", R.drawable.ic_lenses, () -> cam.lensPair, () -> {
+            cam.setLensPair(!cam.lensPair);
+            prefs.edit().putBoolean("lensPair", cam.lensPair).apply();
+        }, () -> videoFull.getAsBoolean() && cam.extraLenses);
+        sheet.toggle("Track faces", R.drawable.ic_track, () -> cam.track, () -> {
+            cam.setTrack(!cam.track);
+            prefs.edit().putBoolean("track", !cam.track).apply();
+        }, () -> cam.mode == Cam.VIDEO);
+
+        sheet.section("Sound");
+        java.util.function.BooleanSupplier sound = () -> cam.video && cam.mode != Cam.TIMELAPSE && cam.mode != Cam.SLOWMO; // those are silent
+        sheet.segmented("Microphone", () -> micNames(micChoices()), () -> indexOf(micChoices(), cam.micType), i -> {
+            if (cam.recording) return;
+            cam.micType = micChoices()[i];
+            prefs.edit().putInt("mic", cam.micType).apply();
+        }, sound);
+        sheet.toggle("Wind filter", R.drawable.ic_mic, () -> cam.wind, () -> {
+            cam.wind = !cam.wind;
+            prefs.edit().putBoolean("wind", cam.wind).apply();
+        }, sound);
+
+        sheet.section("Focus");
+        sheet.segmented("Macro", () -> new String[]{"Auto", "On", "Off"}, () -> cam.macroMode, i -> {
+            cam.setMacroMode(i);
+            prefs.edit().putInt("macro", i).apply();
+        }, () -> !cam.front && cam.extraLenses && (cam.mode == Cam.PHOTO || cam.mode == Cam.VIDEO));
+
+        sheet.section("Display");
+        sheet.toggle("Grid", R.drawable.ic_grid, () -> overlay.grid, () -> {
+            overlay.grid = !overlay.grid;
+            prefs.edit().putBoolean("grid", overlay.grid).apply();
+            overlay.invalidate();
+        }, always);
+        sheet.toggle("Level", R.drawable.ic_level, () -> overlay.level, () -> {
+            overlay.level = !overlay.level;
+            overlay.sense(overlay.level);
+            prefs.edit().putBoolean("level", overlay.level).apply();
+            overlay.invalidate();
+        }, always);
+        String[] scopeNames = {"Peaking", "Zebras", "Histogram"};
+        for (int k = 0; k < scopeNames.length; k++) {
+            int i = k;
+            sheet.toggle(scopeNames[k], Scopes.ICONS[k], () -> scopes.on[i], () -> {
+                scopes.on[i] = !scopes.on[i];
+                prefs.edit().putBoolean(Scopes.KEYS[i], scopes.on[i]).apply();
+                if (scopes.on[i] && !cam.video && !cam.pro.on) onMessage(scopeNames[i] + " shows in Video and Pro");
+            }, always);
+        }
+        sheet.link("All settings", () -> {
+            showSheet(false);
+            startActivity(new Intent(this, SettingsActivity.class));
+        });
+    }
+
+    private void showSheet(boolean on) {
+        on &= !cam.recording;
+        if (on == (sheetPanel.getVisibility() == View.VISIBLE)) return;
+        if (on) {
+            showMore(false);
+            showFormats(false);
+            sheet.refresh();
+            // Content height, at most about 60% of the screen; the rest scrolls.
+            View body = findViewById(R.id.quickBody), root = findViewById(R.id.root);
+            body.measure(View.MeasureSpec.makeMeasureSpec(root.getWidth() - Math.round(16 * getResources().getDisplayMetrics().density),
+                    View.MeasureSpec.EXACTLY), View.MeasureSpec.UNSPECIFIED);
+            sheetPanel.getLayoutParams().height = Math.min(body.getMeasuredHeight(), Math.round(root.getHeight() * 0.6f));
+            sheetPanel.requestLayout();
+        }
+        sheetButton.setScaleY(on ? -1f : 1f); // the chevron points up while open
+        reveal(sheetPanel, on, 12);
+    }
+
+    /** Auto (0), then each connected kind of microphone once. */
+    private int[] micChoices() {
+        java.util.ArrayList<Integer> t = new java.util.ArrayList<>();
+        java.util.ArrayList<String> names = new java.util.ArrayList<>();
+        t.add(0);
+        for (int type : Cam.MIC_TYPES) {
+            String n = micLabel(type);
+            if (!names.contains(n) && cam.micDevice(type) != null) {
+                names.add(n);
+                t.add(type);
+            }
+        }
+        if (cam.micType != 0 && !t.contains(cam.micType)) t.add(cam.micType); // chosen earlier, unplugged now: still shown
+        int[] out = new int[t.size()];
+        for (int i = 0; i < out.length; i++) out[i] = t.get(i);
+        return out;
+    }
+
+    private static String[] micNames(int[] types) {
+        String[] out = new String[types.length];
+        for (int i = 0; i < types.length; i++) {
+            String n = micLabel(types[i]);
+            out[i] = n.equals("AUTO") ? "Auto" : n.equals("PHONE") ? "Phone" : n.equals("WIRED") ? "Wired" : n.equals("BT") ? "Bluetooth" : n;
+        }
+        return out;
+    }
+
+    private static int indexOf(int[] a, int v) {
+        for (int i = 0; i < a.length; i++) if (a[i] == v) return i;
+        return 0;
+    }
+
+    private static int indexOf(float[] a, float v) {
+        for (int i = 0; i < a.length; i++) if (a[i] == v) return i;
+        return 0;
     }
 
     private void showMore(boolean on) {
@@ -855,6 +978,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         ImageView blur = findViewById(R.id.moreBlur);
         if (on) {
             if (formatPanel != null) showFormats(false);
+            showSheet(false);
             blurPreview(blur);
         }
         reveal(morePanel, on, 12);
@@ -955,34 +1079,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     // ---- focus peaking, zebras, histogram (see Scopes) ----------------------------------
 
     private Scopes scopes;
-    private final TextView[] scopeTile = new TextView[Scopes.NAMES.length];
 
-    /** A MORE tile for each scope, saved like the other settings. */
-    private void scopeTiles() {
-        scopes = findViewById(R.id.scopes);
-        scopes.watch(preview);
-        String[] msg = {"Focus peaking: in-focus edges in red", "Zebras: stripes on clipped highlights",
-                "Histogram: brightness spread, top left"};
-        for (int i = 0; i < scopeTile.length; i++) {
-            int k = i;
-            scopes.on[k] = getPreferences(MODE_PRIVATE).getBoolean(Scopes.KEYS[k], false);
-            scopeTile[k] = moreTile(Scopes.NAMES[k], Scopes.ICONS[k], () -> {
-                scopes.on[k] = !scopes.on[k];
-                getPreferences(MODE_PRIVATE).edit().putBoolean(Scopes.KEYS[k], scopes.on[k]).apply();
-                onMessage(scopes.on[k] ? msg[k] + (cam.video || cam.pro.on ? "" : ", in video and Pro") : Scopes.NAMES[k] + " off");
-                refresh();
-            });
-        }
-    }
-
-    private void refreshScopes() {
-        if (scopes == null) return; // before onCreate made the tiles
-        for (int i = 0; i < scopeTile.length; i++) {
-            scopeTile[i].setText(Scopes.NAMES[i] + (scopes.on[i] ? "\nON" : "\nOFF"));
-            scopeTile[i].setTextColor(scopes.on[i] ? ACCENT : 0xFFFFFFFF);
-        }
-        scopes.setActive(cam.video || cam.pro.on);
-    }
 
     private TextView centred;
 
@@ -999,26 +1096,17 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     /** Highlight the pill at or below the current zoom; it shows the real zoom, e.g. "1.4x". */
     /** The 50M / 10M chip depends on the zoom (the telephoto's own camera from 3x). */
     private void refreshUltra() {
-        ultra.setVisibility(cam.mode == Cam.PHOTO && !cam.front && cam.ultraAvailable(zoom) ? View.VISIBLE : View.GONE);
-        ultra.setText(cam.ultraLabel(zoom));
-        ultra.setTextColor(cam.ultraRes ? ACCENT : 0xFFFFFFFF);
-        raw.setVisibility(cam.rawAvailable() ? View.VISIBLE : View.GONE);
-        raw.setTextColor(cam.raw ? ACCENT : 0xFFFFFFFF);
-        // MACRO: shown where it can work; accent while the ultrawide stands in, dim when off.
-        int mm = cam.macroMode;
-        macro.setVisibility(cam.macroAllowed() || cam.macro() ? View.VISIBLE : View.GONE);
-        macro.setText(mm == Cam.MACRO_OFF ? "MACRO\nOFF" : mm == Cam.MACRO_ON ? "MACRO\nON" : cam.macro() ? "MACRO" : "MACRO\nAUTO");
-        macro.setTextColor(cam.macro() ? ACCENT : 0xFFFFFFFF);
-        macro.setAlpha(mm == Cam.MACRO_OFF ? 0.5f : 1f);
+        macroBadge.setVisibility(cam.macro() && !cam.recording ? View.VISIBLE : View.GONE);
+        if (sheetPanel.getVisibility() == View.VISIBLE) sheet.refresh(); // the 50 MP tile depends on the zoom
     }
 
     private void refreshZoom() {
         refreshUltra();
-        boolean extra = lensPills();
+        boolean mm = cam.moment, extra = lensPills() || mm; // Moment: all four focal lengths are on the main lens or up
         float effective = zoom; // the engine's zoom is relative to the main lens
         int active = extra ? 0 : 1;
         for (int i = 0; i < pills.length; i++) {
-            if ((extra || i > 0) && effective >= PILLS[i] - 0.05f) active = i;
+            if ((extra || i > 0) && effective >= stop(i) - 0.05f) active = i;
         }
         for (int i = 0; i < pills.length; i++) {
             TextView p = pills[i];
@@ -1026,7 +1114,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             boolean on = i == active;
             p.setBackgroundResource(on ? R.drawable.pill_selected : 0);
             p.setTextColor(on ? ACCENT : 0xFFFFFFFF);
-            p.setText(on ? fmt(effective) + "x" : fmt(PILLS[i]));
+            p.setText(mm ? (on ? Math.round(effective * 24) + "mm" : String.valueOf(MOMENT_MM[i])) : on ? fmt(effective) + "x" : fmt(PILLS[i]));
         }
     }
 

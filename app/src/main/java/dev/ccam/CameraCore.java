@@ -311,7 +311,7 @@ public class CameraCore extends ICameraCore.Stub {
         CameraCaptureSession s = sessions[slot];
         if (s == null) return "no session";
         try {
-            s.capture(request(slot, params, targets).build(), null, h);
+            s.capture(request(slot, params, targets).build(), params.getInt("template") == CameraDevice.TEMPLATE_STILL_CAPTURE ? shotLog(params.getLong("pressNs")) : null, h);
             return null;
         } catch (Exception e) {
             return "capture failed: " + e.getMessage();
@@ -576,9 +576,37 @@ public class CameraCore extends ICameraCore.Stub {
             b.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE);
             b.set(CaptureRequest.TONEMAP_CURVE, FLAT);
         }
+        if (p.getBoolean("zsl")) {
+            try { // MediaTek's ZSL buffer; other HALs don't know the tag
+                b.set(new CaptureRequest.Key<>("com.mediatek.control.capture.zsl.mode", byte[].class), new byte[]{1});
+            } catch (Exception ignored) {
+            }
+        }
+        if (p.getInt("template") == CameraDevice.TEMPLATE_STILL_CAPTURE) {
+            b.set(CaptureRequest.CONTROL_ENABLE_ZSL, p.getBoolean("zslShot"));
+            if (p.getBoolean("zslShot") && p.getLong("pressNs") > 0) {
+                try { // without it the MediaTek buffer hands back a frame about 300 ms before the press
+                    b.set(new CaptureRequest.Key<>("com.mediatek.control.capture.zsl.timestamp", long[].class), new long[]{p.getLong("pressNs")});
+                } catch (Exception ignored) {
+                }
+            }
+        }
         Bundle v = p.getBundle("vendor"); // vendor tags by name, int32 values; an unknown name throws
         if (v != null) for (String k : v.keySet()) b.set(new CaptureRequest.Key<>(k, int[].class), v.getIntArray(k));
         return b;
+    }
+
+    /** Logs how far a still's frame is from the shutter press (timestamps are REALTIME here): negative means before it. */
+    private static CameraCaptureSession.CaptureCallback shotLog(long press) {
+        long asked = press > 0 ? press : android.os.SystemClock.elapsedRealtimeNanos();
+        return new CameraCaptureSession.CaptureCallback() {
+            @Override
+            public void onCaptureCompleted(CameraCaptureSession s, CaptureRequest r, TotalCaptureResult t) {
+                Long ts = t.get(CaptureResult.SENSOR_TIMESTAMP);
+                if (ts != null) Log.i("Ccam", "still frame " + (ts - asked) / 1_000_000 + " ms from the press, zsl " + t.get(CaptureResult.CONTROL_ENABLE_ZSL)
+                        + ", result after " + (android.os.SystemClock.elapsedRealtimeNanos() - asked) / 1_000_000 + " ms");
+            }
+        };
     }
 
     private static final long WATCH_MS = 66;

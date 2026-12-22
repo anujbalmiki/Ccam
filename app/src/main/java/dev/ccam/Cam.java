@@ -190,6 +190,45 @@ final class Cam {
         }
     };
 
+    // ---- Stage and Moment --------------------------------------------------------------
+    // Stage (Photo or Video): the tele, centre-spot metering and STAGE_EV for spotlit subjects.
+    // Moment (Photo): focal-length pills and snap focus.
+    static final float[] SNAPS = {0, 1.5f, 3f, 6f}; // metres, 0 = autofocus
+    private static final float STAGE_EV = -0.7f;
+    volatile boolean stage, moment;
+    volatile float snap;
+
+    void setStage(boolean on) {
+        post(() -> {
+            if (recording || stage == on) return;
+            stage = on && (mode == PHOTO || mode == VIDEO);
+            if (stage) {
+                moment = false;
+                if (!front && extraLenses) setZoom(LENS_FACTOR[TELE]); // the tele, as the stock Stage modes start
+            }
+            repeat();
+            changed();
+        });
+    }
+
+    void setMoment(boolean on) {
+        post(() -> {
+            if (recording || moment == on) return;
+            moment = on && mode == PHOTO;
+            if (moment) stage = false;
+            repeat();
+            changed();
+        });
+    }
+
+    void setSnap(float metres) {
+        post(() -> {
+            snap = metres;
+            repeat();
+            changed();
+        });
+    }
+
     // ---- auto macro ------------------------------------------------------------------
     // When the main lens sits at its closest focus, the ultrawide (which focuses much nearer) takes over,
     // cropped to the same framing; it hands back once the subject is well beyond the main lens's limit.
@@ -697,6 +736,7 @@ final class Cam {
             video = m == VIDEO || m == TIMELAPSE || m == SLOWMO;
             if (m != VIDEO) dualLens = false;
             macroNear = false;
+            stage = moment = false;
             if (!video || m == SLOWMO) pip = false;
             if (m == NIGHT || m == SLOWMO) front = false;
             if (m != PHOTO && m != VIDEO) pro.on = false; // PRO overlays PHOTO or VIDEO only
@@ -1004,7 +1044,11 @@ final class Cam {
         });
     }
 
+    volatile boolean zsl = true;
+    private volatile long pressNs; // the shutter press, REALTIME clock (the camera's timestamps): ZSL asks for that frame
+
     void shutter() {
+        pressNs = android.os.SystemClock.elapsedRealtimeNanos();
         post(() -> {
             if (mode == LONG_EXP) longExposure();
             else if (!video) takePhoto();
@@ -1585,6 +1629,9 @@ final class Cam {
         p.putBoolean("torch", torch);
         int[] m = mode == SLOWMO ? slow() : null;
         if (m != null) SlowMo.apply(p, m);
+        // Zero-lag shutter: the HAL keeps recent full frames and a still takes the one from the press, not one
+        // queued behind the preview requests in flight. A session key on this HAL, so every photo request carries it.
+        if (zsl && !video && mode != LONG_EXP && mode != NIGHT && !ultraMaxRes()) p.putBoolean("zsl", true);
         return p;
     }
 
@@ -1610,7 +1657,14 @@ final class Cam {
             if (c != null) p.putIntArray("crop", c);
         }
         if (flat && video && !hdr) p.putBoolean("flat", true);
-        if (focus != null) p.putIntArray("region", focusRegion(i, isFront[s]));
+        if (focus != null) p.putIntArray("region", focusRegion(i, isFront[s], focus[0], focus[1]));
+        else if (stage) p.putIntArray("region", focusRegion(i, isFront[s], 0.5f, 0.5f)); // Stage meters the lit centre
+        if (stage) { // and holds the highlights a little under
+            int[] er = i.getIntArray("evRange");
+            int e = p.getInt("ev") + Math.round(STAGE_EV / i.getFloat("evStep", 1 / 3f));
+            p.putInt("ev", er == null ? e : Math.max(er[0], Math.min(er[1], e)));
+        }
+        if (moment && snap > 0 && i.getFloat("minFocus") > 0) p.putFloat("focusDist", 1 / snap); // PRO focus, applied below, wins
         // Video: a tap focuses once and holds, so continuous AF can't hunt mid-clip. Photo keeps continuous AF.
         if (focus != null && video && has(i.getIntArray("afModes"), CaptureRequest.CONTROL_AF_MODE_AUTO)) p.putBoolean("afHold", true);
         if (s == fitSlot(true)) pro.apply(p); // manual values belong to the lens on screen
@@ -1648,8 +1702,7 @@ final class Cam {
     }
 
     /** Tap point to a metering box in the camera's active array. */
-    private int[] focusRegion(Bundle i, boolean selfie) {
-        float nx = focus[0], ny = focus[1];
+    private int[] focusRegion(Bundle i, boolean selfie, float nx, float ny) {
         // Portrait preview to sensor coordinates. shortcut: assumes sensor orientation 90 (back)
         // and 270 mirrored (front), true on this phone; generalise before supporting other devices.
         float sx = selfie ? 1 - ny : ny;
@@ -2072,6 +2125,8 @@ final class Cam {
         p.putInt("template", CameraDevice.TEMPLATE_STILL_CAPTURE);
         p.putInt("jpegOrientation", rotation());
         boolean maxRes = ultraMaxRes();
+        p.putBoolean("zslShot", p.getBoolean("zsl") && flash == 0); // a flash shot needs a new frame, lit
+        p.putLong("pressNs", pressNs);
         if (maxRes) {
             // Max-res requests may only target max-res streams, and regions/zoom use another
             // coordinate space. shortcut: 50M shots ignore zoom and tap-to-focus regions.
