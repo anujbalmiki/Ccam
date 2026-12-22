@@ -70,6 +70,7 @@ final class Gl {
     private EGLSurface idle, preview = EGL14.EGL_NO_SURFACE, encoder = EGL14.EGL_NO_SURFACE;
     private Surface win; // the preview window behind `preview`
     private int encoderDeg;
+    private boolean encoderFlip;
     private float[] encoderCol = IDENTITY3;
     private long lastTs;
     private final SurfaceTexture[] st = new SurfaceTexture[SLOTS];
@@ -124,12 +125,16 @@ final class Gl {
 
     /** Recorder input while recording, or null; deviceDeg is the phone rotation when the clip started. */
     void setEncoder(Surface s, int deviceDeg) {
-        setEncoder(s, deviceDeg, false);
+        setEncoder(s, deviceDeg, false, false);
     }
 
-    /** as601: the clip's other segments come straight from a camera (BT.601 headers), see BT2020_AS_601. */
-    void setEncoder(Surface s, int deviceDeg, boolean as601) {
+    /**
+     * as601: the clip's other segments come straight from a camera (BT.601 headers), see BT2020_AS_601.
+     * flip: they are in a sensor frame half a turn from the usual one (a 4K selfie clip), so draw this one that way too.
+     */
+    void setEncoder(Surface s, int deviceDeg, boolean as601, boolean flip) {
         run(() -> {
+            encoderFlip = flip;
             encoderCol = as601 ? BT2020_AS_601 : IDENTITY3;
             if (encoder != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(dpy, encoder);
             encoder = s == null ? EGL14.EGL_NO_SURFACE : window(s);
@@ -458,6 +463,7 @@ final class Gl {
         }
         if (enc) {
             Matrix.translateM(m, 0, 0.5f, 0.5f, 0);
+            if (encoderFlip) Matrix.rotateM(m, 0, 180, 0, 0, 1);
             if (front[slot]) {
                 // Recordings show the true (unmirrored) scene; the selfie stream arrives mirrored and
                 // turns the other way when the phone rotates.

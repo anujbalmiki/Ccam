@@ -15,6 +15,7 @@ import android.graphics.RecordingCanvas;
 import android.graphics.RectF;
 import android.graphics.RenderEffect;
 import android.graphics.RenderNode;
+import android.graphics.RuntimeShader;
 import android.graphics.Shader;
 import android.hardware.HardwareBuffer;
 import android.media.ExifInterface;
@@ -49,6 +50,52 @@ final class Portrait {
     /** One job at a time: each needs about two full-size bitmaps. */
     static final ExecutorService EXEC = Executors.newSingleThreadExecutor();
 
+    /** Blur shapes: a plain Gaussian, a lens disc, a Biotar-like swirl, and tall ovals like a cine lens. */
+    static final String[] STYLES = {"Soft", "Round", "Swirl", "Oval"};
+    static final int SOFT = 0, ROUND = 1, SWIRL = 2, OVAL = 3;
+
+    // Gathers the aperture's shape around each pixel, in linear light with bright spots weighted up, so they open
+    // into discs instead of fading. The input is premultiplied by the background mask; the output is too.
+    private static final String LENS = """
+            uniform shader content;
+            uniform float2 size;
+            uniform float radius;
+            uniform float style;
+            const int N = 500;
+            half4 main(float2 p) {
+                float2 d = (p - size * 0.5) / (0.5 * length(size));
+                float q = length(d);
+                float2 u = q > 0.001 ? d / q : float2(1.0, 0.0);
+                float squeeze = 1.0 - 0.65 * smoothstep(0.1, 0.8, q);
+                float3 sum = float3(0.0);
+                float weight = 0.0;
+                float cover = 0.0;
+                for (int i = 0; i < N; i++) {
+                    float a = float(i) * 2.3999632;
+                    float2 o = sqrt((float(i) + 0.5) / float(N)) * radius * float2(cos(a), sin(a));
+                    if (style > 2.5) {
+                        o.x *= 0.5;
+                    } else if (style > 1.5) {
+                        float r = dot(o, u) * squeeze;
+                        float t = dot(o, float2(-u.y, u.x));
+                        o = r * u + t * float2(-u.y, u.x);
+                    }
+                    float4 c = float4(content.eval(clamp(p + o, float2(0.5), size - 0.5)));
+                    if (c.a > 0.004) {
+                        float3 rgb = min(c.rgb / c.a, float3(1.0));
+                        float light = 0.5 * (max(rgb.r, max(rgb.g, rgb.b)) + dot(rgb, float3(0.3, 0.6, 0.1)));
+                        float w = c.a * (1.0 + 30.0 * smoothstep(0.88, 1.0, light)); // clipped: far brighter than it reads
+                        sum += rgb * rgb * w;
+                        weight += w;
+                        cover += c.a;
+                    }
+                }
+                if (weight <= 0.0) return half4(0.0);
+                float alpha = cover / float(N);
+                return half4(float4(sqrt(sum / weight) * alpha, alpha));
+            }
+            """;
+
     private static final int WORK = 1024; // long side of the working copy, roughly
     // shortcut: blur strength picked by eye (4% of the long side at f/1); calibrate against stock portraits.
     private static final float BLUR_AT_F1 = 0.04f;
@@ -58,7 +105,7 @@ final class Portrait {
     private static Segmenter selfie;
 
     /** The portrait as JPEG bytes (upright, no EXIF), or null when no subject is found. Run on {@link #EXEC}. */
-    static byte[] render(byte[] jpeg, float fNumber) throws Exception {
+    static byte[] render(byte[] jpeg, float fNumber, int style) throws Exception {
         int orientation = new ExifInterface(new ByteArrayInputStream(jpeg))
                 .getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL);
         BitmapFactory.Options o = new BitmapFactory.Options();
@@ -81,7 +128,8 @@ final class Portrait {
         }
         // Blur the background only: premultiplied by its mask, so un-premultiplying normalizes it.
         int[] bl = new int[n];
-        blur(Bitmap.createBitmap(bg, w, h, Bitmap.Config.ARGB_8888), BLUR_AT_F1 * side / fNumber)
+        float radius = BLUR_AT_F1 * side / fNumber;
+        effect(Bitmap.createBitmap(bg, w, h, Bitmap.Config.ARGB_8888), style == SOFT ? gauss(radius) : lens(w, h, radius, style))
                 .getPixels(bl, 0, w, 0, 0, w, h);
         for (int i = 0; i < n; i++) {
             // Almost no background nearby means deep inside the subject, where the mask hides the blur anyway.
@@ -89,7 +137,7 @@ final class Portrait {
             bg[i] &= 0xFF000000;
         }
         Bitmap blurred = Bitmap.createBitmap(bl, w, h, Bitmap.Config.ARGB_8888);
-        Bitmap mask = blur(Bitmap.createBitmap(bg, w, h, Bitmap.Config.ARGB_8888), Math.max(1f, FEATHER * side));
+        Bitmap mask = effect(Bitmap.createBitmap(bg, w, h, Bitmap.Config.ARGB_8888), gauss(Math.max(1f, FEATHER * side)));
 
         o.inSampleSize = 1;
         o.inMutable = true;
@@ -140,14 +188,28 @@ final class Portrait {
         return s;
     }
 
-    /** GPU Gaussian blur through RenderEffect; keeps alpha (premultiplied). */
-    private static Bitmap blur(Bitmap src, float radius) throws Exception {
+    private static RenderEffect gauss(float radius) {
+        return RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP);
+    }
+
+    private static RenderEffect lens(int w, int h, float radius, int style) {
+        RuntimeShader s = new RuntimeShader(LENS);
+        s.setFloatUniform("size", w, h);
+        s.setFloatUniform("radius", radius * 1.2f); // a disc spreads as much as the Gaussian at about 1.2x its radius
+        s.setFloatUniform("style", style);
+        // A touch of Gaussian before and after hides the shader's separate samples.
+        RenderEffect touch = gauss(Math.max(1f, radius * 0.03f));
+        return RenderEffect.createChainEffect(touch, RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(s, "content"), touch));
+    }
+
+    /** Runs a RenderEffect over a bitmap on the GPU; keeps alpha (premultiplied). */
+    private static Bitmap effect(Bitmap src, RenderEffect fx) throws Exception {
         int w = src.getWidth(), h = src.getHeight();
         try (ImageReader reader = ImageReader.newInstance(w, h, PixelFormat.RGBA_8888, 1,
                 HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE | HardwareBuffer.USAGE_GPU_COLOR_OUTPUT)) {
             RenderNode node = new RenderNode("blur");
             node.setPosition(0, 0, w, h);
-            node.setRenderEffect(RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP));
+            node.setRenderEffect(fx);
             RecordingCanvas c = node.beginRecording();
             c.drawBitmap(src, 0, 0, null);
             node.endRecording();

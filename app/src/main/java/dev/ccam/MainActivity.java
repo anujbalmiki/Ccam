@@ -142,6 +142,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         cam.micType = getPreferences(MODE_PRIVATE).getInt("mic", 0);
         cam.macroMode = getPreferences(MODE_PRIVATE).getInt("macro", Cam.MACRO_AUTO) % 3;
         cam.track = getPreferences(MODE_PRIVATE).getBoolean("track", false);
+        cam.blurStyle = getPreferences(MODE_PRIVATE).getInt("blur", Portrait.ROUND) % Portrait.STYLES.length;
         int launch = getPreferences(MODE_PRIVATE).getInt("format", 0); // 0: the last used, else FHD30, FHD60, 4K30, 4K60
         cam.uhd = launch == 0 ? getPreferences(MODE_PRIVATE).getBoolean("uhd", true) : launch >= 3;
         cam.fps = launch == 0 ? getPreferences(MODE_PRIVATE).getInt("fps", 60) : launch % 2 == 0 ? 60 : 30;
@@ -207,8 +208,8 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             cam.setMoment(true);
             onMessage("Moment: 24, 35, 50 and 85 mm, snap focus in quick settings");
         });
-        moreTile("Panorama", R.drawable.ic_pano, () -> startActivity(new Intent(this, PanoramaActivity.class)));
-        moreTile("Scan", R.drawable.ic_scan, () -> startActivity(new Intent(this, ScanActivity.class)));
+        moreTile("Panorama", R.drawable.ic_pano, () -> launch(PanoramaActivity.class));
+        moreTile("Scan", R.drawable.ic_scan, () -> launch(ScanActivity.class));
         moreTile("Time-lapse", R.drawable.ic_lapse, () -> setMode(Cam.TIMELAPSE));
         moreTile("Slow motion", R.drawable.ic_slowmo, () -> setMode(Cam.SLOWMO));
         moreTile("Tilt-shift", R.drawable.ic_tilt, () -> setMode(Cam.TILT));
@@ -244,7 +245,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             refresh();
         });
         gallery.setOnClickListener(v -> {
-            if (!cam.recording) startActivity(new Intent(this, GalleryActivity.class));
+            if (!cam.recording) launch(GalleryActivity.class);
         });
         setupGestures();
 
@@ -261,8 +262,49 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             }
         };
 
+        setShowWhenLocked(secure());
         loadLastCapture();
         refresh();
+    }
+
+    // ---- opened from the lock screen -------------------------------------------------------
+    // The camera shortcut on a locked phone sends STILL_IMAGE_CAMERA_SECURE: Ccam then shows over the lock screen,
+    // with no earlier photo in the corner, and asks to unlock before anything but the camera opens.
+
+    private boolean secure() {
+        return MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA_SECURE.equals(getIntent().getAction());
+    }
+
+    private boolean keyguard() {
+        return getSystemService(android.app.KeyguardManager.class).isKeyguardLocked();
+    }
+
+    @Override
+    protected void onNewIntent(Intent i) {
+        super.onNewIntent(i);
+        setIntent(i);
+        setShowWhenLocked(secure());
+    }
+
+    @Override
+    protected void onStop() {
+        super.onStop();
+        // Screen off: don't come back over the lock screen at the next wake.
+        if (secure() && !getSystemService(android.os.PowerManager.class).isInteractive()) finish();
+    }
+
+    private void launch(Class<?> screen) {
+        Intent i = new Intent(this, screen);
+        if (!keyguard()) {
+            startActivity(i);
+            return;
+        }
+        getSystemService(android.app.KeyguardManager.class).requestDismissKeyguard(this, new android.app.KeyguardManager.KeyguardDismissCallback() {
+            @Override
+            public void onDismissSucceeded() {
+                startActivity(i);
+            }
+        });
     }
 
     @Override
@@ -836,11 +878,16 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
                 i -> timerSec = new int[]{0, 3, 10}[i], () -> !cam.video && cam.mode != Cam.LONG_EXP && cam.mode != Cam.NIGHT);
         sheet.segmented("Snap focus", () -> new String[]{"Auto", "1.5 m", "3 m", "6 m"}, () -> indexOf(Cam.SNAPS, cam.snap),
                 i -> cam.setSnap(Cam.SNAPS[i]), () -> cam.moment);
+        sheet.segmented("Background blur", () -> Portrait.STYLES, () -> cam.blurStyle, i -> {
+            cam.blurStyle = i;
+            prefs.edit().putInt("blur", i).apply();
+        }, () -> cam.mode == Cam.PORTRAIT);
         sheet.toggle("Full res", R.drawable.ic_quality, () -> cam.ultraRes, () -> cam.setUltraRes(!cam.ultraRes),
                 () -> cam.mode == Cam.PHOTO && !cam.front && cam.ultraAvailable(zoom));
         sheet.toggle("RAW", R.drawable.ic_codec, () -> cam.raw, () -> {
-            cam.setRaw(!cam.raw);
-            prefs.edit().putBoolean("raw", !cam.raw).apply();
+            boolean on = !cam.raw; // cam.raw itself changes later, on the camera thread
+            cam.setRaw(on);
+            prefs.edit().putBoolean("raw", on).apply();
         }, cam::rawAvailable);
 
         sheet.section("Video");
@@ -860,16 +907,18 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
             prefs.edit().putBoolean("hdr", cam.hdr).apply();
         }, videoFull);
         sheet.toggle("Flat", R.drawable.ic_flat, () -> cam.flat, () -> {
-            cam.setFlat(!cam.flat);
-            prefs.edit().putBoolean("flat", !cam.flat).apply();
+            boolean on = !cam.flat;
+            cam.setFlat(on);
+            prefs.edit().putBoolean("flat", on).apply();
         }, videoFull);
         sheet.toggle("Smooth zoom", R.drawable.ic_lenses, () -> cam.lensPair, () -> {
             cam.setLensPair(!cam.lensPair);
             prefs.edit().putBoolean("lensPair", cam.lensPair).apply();
         }, () -> videoFull.getAsBoolean() && cam.extraLenses);
         sheet.toggle("Track faces", R.drawable.ic_track, () -> cam.track, () -> {
-            cam.setTrack(!cam.track);
-            prefs.edit().putBoolean("track", !cam.track).apply();
+            boolean on = !cam.track;
+            cam.setTrack(on);
+            prefs.edit().putBoolean("track", on).apply();
         }, () -> cam.mode == Cam.VIDEO);
 
         sheet.section("Sound");
@@ -913,7 +962,7 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
         }
         sheet.link("All settings", () -> {
             showSheet(false);
-            startActivity(new Intent(this, SettingsActivity.class));
+            launch(SettingsActivity.class);
         });
     }
 
@@ -1125,6 +1174,10 @@ public class MainActivity extends Activity implements SurfaceHolder.Callback, Ca
     // ---- gallery ---------------------------------------------------------------------
 
     private void loadLastCapture() {
+        if (keyguard()) { // locked: only shots taken from here on show up (onSaved)
+            gallery.setImageDrawable(null);
+            return;
+        }
         io.execute(() -> {
             // Without media read permission this only sees Ccam's own captures, which is what we want.
             Uri files = MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY);

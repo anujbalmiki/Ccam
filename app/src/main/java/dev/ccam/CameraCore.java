@@ -140,6 +140,11 @@ public class CameraCore extends ICameraCore.Stub {
                 Size[] s = maxMap.getOutputSizes(ImageFormat.JPEG);
                 if (s != null) b.putIntArray("jpegSizesMaxRes", flatten(s));
             }
+            try { // Motorola: full-sensor sizes left out of the standard maps, remosaiced by the sensor
+                int[] full = c.get(new CameraCharacteristics.Key<>("com.lenovo.moto.quadra_cfa.high_resolution_sizes", int[].class));
+                if (full != null) b.putIntArray("jpegSizesRemosaic", full);
+            } catch (Exception ignored) {
+            }
             b.putIntArray("yuvSizes", flatten(map.getOutputSizes(ImageFormat.YUV_420_888))); // long exposure
             DynamicRangeProfiles dr = c.get(CameraCharacteristics.REQUEST_AVAILABLE_DYNAMIC_RANGE_PROFILES);
             b.putBoolean("raw", contains(caps, CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW)); // PRO DNG
@@ -576,6 +581,13 @@ public class CameraCore extends ICameraCore.Stub {
             b.set(CaptureRequest.TONEMAP_MODE, CaptureRequest.TONEMAP_MODE_CONTRAST_CURVE);
             b.set(CaptureRequest.TONEMAP_CURVE, FLAT);
         }
+        if (p.getBoolean("remosaic")) {
+            try { // Motorola: read the full quad-Bayer sensor instead of the binned one
+                b.set(new CaptureRequest.Key<>("com.lenovo.moto.quadra_cfa.do_remosaic", byte[].class), new byte[]{1});
+            } catch (Exception e) {
+                Log.i("Ccam", "remosaic keys: " + e);
+            }
+        }
         if (p.getBoolean("zsl")) {
             try { // MediaTek's ZSL buffer; other HALs don't know the tag
                 b.set(new CaptureRequest.Key<>("com.mediatek.control.capture.zsl.mode", byte[].class), new byte[]{1});
@@ -626,6 +638,14 @@ public class CameraCore extends ICameraCore.Stub {
                 if (d != null) b.putFloat("focusDist", d);
                 Integer af = t.get(CaptureResult.CONTROL_AF_STATE);
                 if (af != null) b.putInt("af", af);
+                Integer ae = t.get(CaptureResult.CONTROL_AE_STATE);
+                if (ae != null) b.putInt("ae", ae);
+                Integer iso = t.get(CaptureResult.SENSOR_SENSITIVITY), boost = t.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST);
+                Long exp = t.get(CaptureResult.SENSOR_EXPOSURE_TIME);
+                if (iso != null && exp != null) {
+                    b.putInt("iso", boost == null ? iso : iso * boost / 100);
+                    b.putLong("exposureNs", exp);
+                }
                 String lens = t.get(CaptureResult.LOGICAL_MULTI_CAMERA_ACTIVE_PHYSICAL_ID);
                 if (lens != null) b.putString("lens", lens);
                 android.hardware.camera2.params.Face[] f = t.get(CaptureResult.STATISTICS_FACES);

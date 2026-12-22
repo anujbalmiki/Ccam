@@ -117,6 +117,7 @@ final class Cam {
     volatile int timelapse = 10; // TIMELAPSE speed
     volatile int longStyle = LongExposure.LIGHTEN; // LONG_EXP: LIGHTEN (trails) or AVERAGE (water)
     volatile float fNumber = 2.8f; // PORTRAIT blur strength, applied at save time (Portrait)
+    volatile int blurStyle = Portrait.ROUND; // PORTRAIT blur shape (Portrait.STYLES)
     volatile float tiltPos = 0.5f; // TILT band centre, fraction of the preview height (TiltBand)
     final SlowMo slowMo = new SlowMo(); // SLOWMO capture rate
     // 60 fps smooth zoom: two back lenses stream at once (about twice the power). Off: one lens by zoom.
@@ -143,7 +144,9 @@ final class Cam {
     private volatile int winW, winH; // its buffer size
     private volatile boolean glView = true; // GL owns the window; else the camera session writes camWin
     private Surface camWin;
-    private boolean glClip; // the clip in progress started as a selfie or inset clip: GL draws all of it
+    private boolean glClip; // the clip in progress started as a 1080p selfie or inset clip: GL draws all of it
+    private boolean selfieClip; // the clip in progress is a 4K selfie: the camera writes the encoder itself
+    private boolean selfie4kFailed; // the selfie camera refused 4K: 1080p through GL until the format changes
     private final Map<String, Bundle> infos = java.util.Collections.synchronizedMap(new HashMap<>()); // read by the UI too
     // Open slots: camera id, zoom factor relative to the main lens, selfie or not, stream size, streaming.
     private String[] ids = {};
@@ -170,6 +173,9 @@ final class Cam {
         @Override
         public void onError(String message) {
             msg(message);
+            post(() -> { // no more frames are coming: save what the clip has
+                if (recording) endClip();
+            });
         }
 
         @Override
@@ -269,6 +275,11 @@ final class Cam {
     /** Camera thread: a frame result from a watched slot. */
     private void watched(int s, Bundle r) {
         if (!opened || s >= ids.length) return;
+        if (s == 0) {
+            seenIso = r.getInt("iso");
+            seenExposure = r.getLong("exposureNs");
+        }
+        if (metering && s == 0) watchFlash(r);
         watchMacro(s, r);
         watchFaces(s, r);
     }
@@ -481,7 +492,7 @@ final class Cam {
         closePfd2();
         Uri u = rec2Uri;
         rec2Uri = null;
-        if (!ok) cr.delete(u, null, null);
+        if (!ok && !playable(u)) cr.delete(u, null, null);
         else if (windFilter()) {
             Location l = location;
             Portrait.EXEC.execute(() -> saveFiltered(u, l));
@@ -510,6 +521,7 @@ final class Cam {
         post(() -> {
             flat = on;
             if (opened) repeat();
+            changed();
         });
     }
 
@@ -716,7 +728,7 @@ final class Cam {
      * encoder crashed the MediaTek HAL (P2G checkBuffer) about a second into each clip.
      */
     private boolean glPreview(Plan p) {
-        return mode == NIGHT || p.ids.length == 2 || video && (front || recording && glClip);
+        return mode == NIGHT || p.ids.length == 2 || video && (front ? !selfieDirect() : recording && (glClip || selfieClip));
     }
 
     /** One owner at a time: a camera must have let go of the window before this gives it to GL. */
@@ -825,6 +837,7 @@ final class Cam {
             this.uhd = uhd;
             this.fps = fps;
             hdrFailed = false; // HDR may work at the new format
+            selfie4kFailed = false;
             pro.reset();
             reopen();
             changed();
@@ -1052,12 +1065,76 @@ final class Cam {
         post(() -> {
             if (mode == LONG_EXP) longExposure();
             else if (!video) takePhoto();
-            else if (recording) {
-                stopRecording();
-                // A clip that ended on the other camera: back to that camera's window owner and encoder size.
-                if (opened && (glPreview(plan()) != glView || !clipSize().equals(encSize))) reopen();
-            } else startRecording();
+            else if (recording) endClip();
+            else startRecording();
         });
+    }
+
+    private void endClip() {
+        stopRecording();
+        // A clip that ended on the other camera: back to that camera's window owner and encoder size.
+        if (opened && (glPreview(plan()) != glView || !clipSize().equals(encSize))) reopen();
+    }
+
+    // ---- storage while recording -------------------------------------------------------
+    private static final long SPACE_STOP = 300L << 20, SPACE_WARN = 1500L << 20; // bytes free: end the clip, warn once
+    private static final long SPACE_STEP_MS = 2000; // 4K60 writes about 25 MB in this time
+    private static final long MUXER_MAX = 4000L << 20; // MediaMuxer output has 32-bit offsets: nothing near 4 GB is rewritten
+    private boolean spaceWarned;
+    private final Runnable spaceTick = this::spaceStep;
+
+    private static long freeBytes() {
+        return new android.os.StatFs(android.os.Environment.getExternalStorageDirectory().getPath()).getAvailableBytes();
+    }
+
+    private void spaceStep() {
+        if (!recording) return;
+        long free = freeBytes();
+        if (free < SPACE_STOP) {
+            msg("Storage full, clip saved");
+            endClip();
+            return;
+        }
+        if (free < SPACE_WARN && !spaceWarned) {
+            spaceWarned = true;
+            long s = (free - SPACE_STOP) * 8 / (bitrate() * (recorder2 != null ? 2L : 1L));
+            msg("Storage low: about " + (s < 60 ? s + " s" : s / 60 + " min") + " of recording left");
+        }
+        bg.postDelayed(spaceTick, SPACE_STEP_MS);
+    }
+
+    /** Camera thread: a recorder stopped by itself (error or size limit). Keeps what it wrote. */
+    private void recorderStopped(MediaRecorder r, String why) {
+        if (!recording || r != recorder && r != recorder2) return;
+        msg(why);
+        endClip();
+    }
+
+    /** A clip whose recorder threw at stop() is kept if it still plays. */
+    private boolean playable(Uri u) {
+        android.media.MediaExtractor x = new android.media.MediaExtractor();
+        try {
+            x.setDataSource(ctx, u, null);
+            for (int i = 0; i < x.getTrackCount(); i++) {
+                String mime = x.getTrackFormat(i).getString(android.media.MediaFormat.KEY_MIME);
+                if (mime == null || !mime.startsWith("video/")) continue;
+                x.selectTrack(i);
+                return x.getSampleSize() > 0;
+            }
+            return false;
+        } catch (Exception e) {
+            return false;
+        } finally {
+            x.release();
+        }
+    }
+
+    private long size(Uri u) {
+        try (ParcelFileDescriptor f = cr.openFileDescriptor(u, "r")) {
+            return f.getStatSize();
+        } catch (Exception e) {
+            return 0;
+        }
     }
 
     /** Zoom range relative to the main lens. */
@@ -1191,6 +1268,7 @@ final class Cam {
     }
 
     private void open() {
+        metering = false;
         detachEncoder();
         if (nightCap != null) nightCap.close();
         if (mode == NIGHT) { // the extension needs camera 0 in Ccam's own process: core closes it first
@@ -1307,15 +1385,36 @@ final class Cam {
      * The camera writes straight into the encoder: a back camera without an inset. Otherwise GL
      * composites the clip (selfie rotation and mirroring, the inset). A clip started GL-drawn stays so;
      * a back clip records its selfie segments through GL, at the clip's size (see switchCamera).
-     * shortcut: selfie and inset clips record at most 1080p; give the selfie camera its own direct
-     * path if 4K selfie clips matter.
-     * shortcut: a selfie segment of a 4K back clip is a 1080p stream upscaled by GL and may run
-     * below 60 fps (GL managed about 45 at 4K60); move it to a direct selfie stream if that shows.
+     * A 4K selfie clip is direct too (selfieDirect). Inset clips and 1080p selfie clips stay with GL.
+     * After a switch in a 4K clip GL gets a 4K stream of the other camera (glUhd).
      */
     private boolean direct() {
         // Lens pair at 1080p: GL records what the preview shows (aligned crossfade, no cut). 4K stays direct: GL is too slow there.
         boolean pairGl = ids.length == 2 && pipSlot < 0 && !uhd;
-        return recording ? !glClip && !front : video && !front && (pipSlot < 0 || dualLens) && !pairGl;
+        if (front) return selfieDirect();
+        return recording ? !glClip && !selfieClip : video && (pipSlot < 0 || dualLens) && !pairGl;
+    }
+
+    /**
+     * 4K video on the selfie camera alone. Its sensor sits the other way up from the back ones, so such a clip has its
+     * own orientation hint (clipHint). Only the camera a clip started on writes the encoder; after a switch GL draws the
+     * other one, turned to match, so the segments join.
+     */
+    private boolean selfieDirect() {
+        if (!front || pip) return false;
+        if (recording) return selfieClip;
+        Bundle i = info(frontId);
+        return video && uhd && mode != SLOWMO && !selfie4kFailed && i != null && UHD.equals(largest16x9(i, UHD));
+    }
+
+    /** The orientation hint of the clip's segments: the frame of the sensor it started on. */
+    private int clipHint(int deg) {
+        return selfieClip ? (info(frontId).getInt("sensorDeg") - deg + 360) % 360 : Gl.hint(deg);
+    }
+
+    /** A 4K clip's segment that GL draws, from one camera: that camera streams 4K too. Two at once can't keep 60 fps. */
+    private boolean glUhd() {
+        return recording && !direct() && ids.length == 1 && UHD.equals(encSize);
     }
 
     private Size clipSize() {
@@ -1332,7 +1431,7 @@ final class Cam {
      */
     private boolean eisFits() {
         // The ultrawide and tele stabilize only up to 1080p (wide and tele record them direct).
-        return clipSize() != UHD || fps <= 30 && !dualLens;
+        return clipSize() != UHD && !glUhd() || fps <= 30 && !dualLens;
     }
 
     private void noteEis() {
@@ -1449,7 +1548,8 @@ final class Cam {
         // After a camera switch mid-clip: the next segment's recorder first, then its producer connects.
         if (recording && recorder == null && !startSegment()) stopRecording();
         // One producer at a time: GL lets go of the encoder before a camera takes it.
-        gl.setEncoder(recording && !direct() ? encoder : null, recDeg, !glClip); // a back clip's selfie segment joins BT.601 parts
+        gl.setEncoder(recording && !direct() ? encoder : null, recDeg, !glClip, // next to direct BT.601 parts
+                selfieClip && (clipHint(recDeg) - Gl.hint(recDeg)) % 360 != 0);
         int e = direct() ? big : -1;
         for (int k = 0; k < ids.length; k++) {
             int s = e >= 0 ? (e + 1 + k) % ids.length : k; // the encoder's slot last, after the other session let go of it
@@ -1508,7 +1608,7 @@ final class Cam {
     private Size streamSize(int s) {
         if (!video) return pickPreviewSize();
         if (mode == SLOWMO) return slowSize(); // preview at the recording size, as SMVR expects
-        return largest16x9(info(ids[s]), FHD);
+        return largest16x9(info(ids[s]), glUhd() ? UHD : FHD);
     }
 
     private static Size largest16x9(Bundle i, Size max) {
@@ -1593,6 +1693,13 @@ final class Cam {
         if (encHdr && !recording) {
             Log.i("Ccam", "HLG session failed: " + err);
             hdrFailed = true; // the camera refused the HLG session: SDR (hdrClip says so)
+        } else if (selfieDirect() && !recording) {
+            selfie4kFailed = true;
+            msg("4K selfie video isn't available here, using 1080p");
+        } else if (!video && ultraRes) {
+            Log.i("Ccam", "full-res session failed: " + err);
+            ultraRes = false;
+            msg("Full resolution isn't available here");
         } else if (pip) {
             pip = false;
             msg("Picture-in-picture isn't available at this format");
@@ -1631,7 +1738,8 @@ final class Cam {
         if (m != null) SlowMo.apply(p, m);
         // Zero-lag shutter: the HAL keeps recent full frames and a still takes the one from the press, not one
         // queued behind the preview requests in flight. A session key on this HAL, so every photo request carries it.
-        if (zsl && !video && mode != LONG_EXP && mode != NIGHT && !ultraMaxRes()) p.putBoolean("zsl", true);
+        // Its buffer holds binned frames, so a full-sensor shot asks for a new one instead.
+        if (zsl && !video && mode != LONG_EXP && mode != NIGHT && !ultraMaxRes() && !remosaic()) p.putBoolean("zsl", true);
         return p;
     }
 
@@ -1650,7 +1758,7 @@ final class Cam {
             return p;
         }
         p.putFloat("zoom", slotZoom(s));
-        if (s == 0 && (macroMode == MACRO_AUTO && macroAllowed() || trackAllowed())) p.putBoolean("watch", true);
+        if (s == 0 && (metering || remosaic() || macroMode == MACRO_AUTO && macroAllowed() || trackAllowed())) p.putBoolean("watch", true);
         if (s == 0 && trackAllowed()) {
             p.putInt("faces", i.getInt("faceMode"));
             int[] c = trackCrop(i);
@@ -1768,7 +1876,7 @@ final class Cam {
 
     /** Largest 4:3 JPEG up to 4096 wide: the binned 12.5 MP mode on the main sensor, like the stock app. */
     private Size pickJpegSize() {
-        Size u = ultraRes && !video ? UltraRes.size(info) : null;
+        Size u = ultraRes && !video && !front ? UltraRes.size(info) : null;
         if (u != null) return u;
         int[] s = info.getIntArray("jpegSizes");
         Size best = null;
@@ -1809,6 +1917,11 @@ final class Cam {
 
     private MediaRecorder newRecorder(boolean withAudio, FileDescriptor fd, int deg, Surface input) throws Exception {
         MediaRecorder r = new MediaRecorder(ctx);
+        // Made on the camera thread, so these run there too.
+        r.setOnErrorListener((x, what, extra) -> recorderStopped(x, "Recording stopped by an error (" + what + ", " + extra + ")"));
+        r.setOnInfoListener((x, what, extra) -> {
+            if (what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED) recorderStopped(x, "Clip reached the size limit, saved");
+        });
         boolean lapse = mode == TIMELAPSE;
         if (lapse || mode == SLOWMO) withAudio = false; // time-lapse and slow motion clips are silent
         try {
@@ -1849,9 +1962,13 @@ final class Cam {
             if (mode == SLOWMO && slow() != null) SlowMo.recorder(r, slow());
             // Back lenses write in their sensor frame (90 degrees on this phone, see focusRegion) and GL
             // draws every camera in that same frame, so one hint covers lens and camera changes.
-            r.setOrientationHint(Gl.hint(deg));
+            // A 4K selfie clip keeps its own sensor's frame instead.
+            r.setOrientationHint(clipHint(deg));
             Location l = location;
             if (l != null) r.setLocation((float) l.getLatitude(), (float) l.getLongitude());
+            // A limit above 4 GB also switches the file to 64-bit offsets; without one the recorder ends every clip
+            // at 4 GB (about 5 min of 4K60).
+            r.setMaxFileSize(Math.max(SPACE_STOP, freeBytes() - SPACE_STOP));
             r.setInputSurface(input);
             r.prepare();
             return r;
@@ -1884,11 +2001,19 @@ final class Cam {
         if (!opened || encoder == null) return;
         glClip = !direct();
         if (!glClip && encSlot < 0) return; // session not built yet
+        if (freeBytes() < SPACE_STOP + (100L << 20)) {
+            msg("Storage full, can't record");
+            return;
+        }
+        selfieClip = front && !glClip;
         recDeg = deviceDeg;
         Log.i("Ccam", "clip " + (glClip ? "GL" : "direct") + " " + encSize + "@" + fps + " cameras " + Arrays.toString(ids));
         if (!startSegment()) return;
         if (dualLens && encoder2 != null) startSecond();
         recording = true;
+        spaceWarned = false;
+        bg.removeCallbacks(spaceTick);
+        bg.post(spaceTick);
         playSound(startSound);
         // The cameras are already streaming: no session change, no warm-up.
         if (recorder2 != null) repeatSlot(pipSlot);
@@ -1933,7 +2058,7 @@ final class Cam {
         recorder.release();
         recorder = null;
         closePfd();
-        if (ok) parts.add(recUri);
+        if (ok || playable(recUri)) parts.add(recUri);
         else cr.delete(recUri, null, null);
         recUri = null;
     }
@@ -1965,7 +2090,7 @@ final class Cam {
                 main.post(() -> ui.onSaved(uri, "video/mp4"));
             }
         } else {
-            int deg = Gl.hint(recDeg);
+            int deg = clipHint(recDeg);
             Portrait.EXEC.execute(() -> saveJoined(clip, deg)); // seconds for a long 4K clip: off the camera thread
         }
         main.post(() -> ui.onRecording(false));
@@ -1977,6 +2102,9 @@ final class Cam {
         String err = null;
         ParcelFileDescriptor[] in = new ParcelFileDescriptor[clip.size()];
         try {
+            long total = 0;
+            for (Uri u : clip) total += size(u);
+            if (total > MUXER_MAX) throw new java.io.IOException("over 4 GB");
             FileDescriptor[] fds = new FileDescriptor[in.length];
             for (int i = 0; i < in.length; i++) {
                 in[i] = cr.openFileDescriptor(clip.get(i), "r");
@@ -2024,6 +2152,7 @@ final class Cam {
     private void saveFiltered(Uri in, Location l) {
         Uri out = null;
         try {
+            if (size(in) > MUXER_MAX) throw new java.io.IOException("over 4 GB");
             out = insertPending("VID_" + stamp() + ".mp4", "video/mp4",
                     MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY));
             boolean done;
@@ -2084,16 +2213,23 @@ final class Cam {
      * there the chip only shows from 3x.
      */
     private Size ultraSize(float z) {
-        if (extraLenses && z >= LENS_FACTOR[TELE] - 0.01f) {
-            Bundle t = infos.get(HIDDEN_IDS[TELE]);
-            return t == null ? null : UltraRes.largest43(t.getIntArray("jpegSizes"));
-        }
-        Bundle i = infos.get(backId);
-        return i == null ? null : UltraRes.size(i);
+        int l = extraLenses ? lensFor(z) : MAIN;
+        Bundle i = infos.get(lensId(l));
+        if (i == null) return null;
+        Size s = UltraRes.size(i);
+        return s == null && l == TELE ? UltraRes.largest43(i.getIntArray("jpegSizes")) : s;
     }
 
     private boolean ultraMaxRes() {
         return ultraRes && mode == PHOTO && UltraRes.size(info) != null && UltraRes.needsMaxRes(info);
+    }
+
+    private int seenIso; // the watched preview's exposure
+    private long seenExposure;
+
+    /** Full-sensor photos through the vendor's remosaic mode (Motorola). */
+    private boolean remosaic() {
+        return ultraRes && mode == PHOTO && !front && UltraRes.needsRemosaic(info);
     }
 
     private void takePhoto() {
@@ -2105,18 +2241,45 @@ final class Cam {
         }
         if (!opened || jpeg == null) return;
         if (flash != 0 && flashSlot() == 0) {
-            // Let auto-exposure meter with the pre-flash first. shortcut: fixed wait instead of
-            // watching AE_STATE (capture results don't cross the core's AIDL); add a result callback if shots misfire.
+            // Let auto-exposure meter with the pre-flash first; watchFlash takes the shot once it settles.
+            if (metering) return;
+            metering = true;
+            preflashSeen = false;
+            meterAt = android.os.SystemClock.uptimeMillis();
+            repeatSlot(0); // now watched
             Bundle pre = params(0);
             pre.putBoolean("precapture", true);
             try {
                 core.capture(0, pre, new int[]{0});
             } catch (Exception ignored) {
             }
-            bg.postDelayed(this::stillCapture, 700);
+            bg.postDelayed(meterDone, METER_MAX_MS);
             return;
         }
         stillCapture();
+    }
+
+    // Flash metering: from the precapture trigger until AE leaves PRECAPTURE. METER_MIN_MS: how long the trigger may
+    // take to show in the results before a settled state counts as "no pre-flash needed" (auto flash in good light).
+    private static final long METER_MIN_MS = 300, METER_MAX_MS = 1500;
+    private boolean metering, preflashSeen;
+    private long meterAt;
+    private final Runnable meterDone = this::meterDone;
+
+    private void watchFlash(Bundle r) {
+        int ae = r.getInt("ae", -1);
+        if (ae == android.hardware.camera2.CaptureResult.CONTROL_AE_STATE_PRECAPTURE) preflashSeen = true;
+        else if (preflashSeen || ae >= 0 && ae != android.hardware.camera2.CaptureResult.CONTROL_AE_STATE_SEARCHING
+                && android.os.SystemClock.uptimeMillis() - meterAt >= METER_MIN_MS) meterDone();
+    }
+
+    private void meterDone() {
+        if (!metering) return;
+        metering = false;
+        bg.removeCallbacks(meterDone);
+        Log.i("Ccam", "flash metered in " + (android.os.SystemClock.uptimeMillis() - meterAt) + " ms, pre-flash seen " + preflashSeen);
+        stillCapture();
+        if (opened) repeatSlot(0); // stops watching unless something else needs it
     }
 
     private void stillCapture() {
@@ -2125,6 +2288,14 @@ final class Cam {
         p.putInt("template", CameraDevice.TEMPLATE_STILL_CAPTURE);
         p.putInt("jpegOrientation", rotation());
         boolean maxRes = ultraMaxRes();
+        if (remosaic()) {
+            p.putBoolean("remosaic", true);
+            // The HAL exposes a session's first such photo about 0.8 EV over the preview, so it gets the preview's values.
+            if (flash == 0 && seenIso > 0 && seenExposure > 0 && !p.containsKey("iso") && !p.containsKey("exposureNs")) {
+                p.putInt("iso", seenIso);
+                p.putLong("exposureNs", seenExposure);
+            }
+        }
         p.putBoolean("zslShot", p.getBoolean("zsl") && flash == 0); // a flash shot needs a new frame, lit
         p.putLong("pressNs", pressNs);
         if (maxRes) {
@@ -2191,10 +2362,11 @@ final class Cam {
     /** Portrait mode: blur the background off the camera thread and save it next to the normal photo. */
     private void savePortrait(byte[] jpeg) {
         float f = fNumber;
+        int style = blurStyle;
         Portrait.EXEC.execute(() -> {
             Uri uri = null;
             try {
-                byte[] out = Portrait.render(jpeg, f);
+                byte[] out = Portrait.render(jpeg, f, style);
                 if (out == null) {
                     msg("No subject found, kept the normal photo");
                     return;

@@ -128,11 +128,7 @@ final class QuickSheet {
             flip.run();
             refresh();
         });
-        GridLayout.LayoutParams lp = new GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f));
-        lp.width = 0;
-        lp.height = px(44);
-        lp.setMargins(px(3), px(3), px(3), px(3));
-        tiles.addView(t, lp);
+        tiles.addView(t, cell());
         refreshers.add(() -> {
             boolean v = visible.getAsBoolean();
             t.setVisibility(v ? View.VISIBLE : View.GONE);
@@ -142,6 +138,14 @@ final class QuickSheet {
             i.setColorFilter(o ? ACCENT : TEXT);
             t.setSelected(o);
         });
+    }
+
+    private GridLayout.LayoutParams cell() {
+        GridLayout.LayoutParams lp = new GridLayout.LayoutParams(GridLayout.spec(GridLayout.UNDEFINED), GridLayout.spec(GridLayout.UNDEFINED, 1f));
+        lp.width = 0;
+        lp.height = px(44);
+        lp.setMargins(px(3), px(3), px(3), px(3));
+        return lp;
     }
 
     /** A plain text row at the end (a link to the full settings). */
@@ -161,24 +165,31 @@ final class QuickSheet {
         if (sectionTitle == null) return;
         View title = sectionTitle;
         List<View> rows = new ArrayList<>(sectionRows);
+        List<View> all = new ArrayList<>(); // every tile of the section; the grid holds only the ones that show
+        if (tiles != null) for (int k = 0; k < tiles.getChildCount(); k++) all.add(tiles.getChildAt(k));
+        List<View> placed = new ArrayList<>();
         refreshers.add(() -> {
             boolean any = false;
             for (View r : rows) {
                 if (r instanceof GridLayout g) {
-                    for (int k = 0; k < g.getChildCount(); k++) any |= g.getChildAt(k).getVisibility() == View.VISIBLE;
-                    r.setVisibility(anyChild(g) ? View.VISIBLE : View.GONE);
-                } else any |= r.getVisibility() == View.VISIBLE;
+                    List<View> now = new ArrayList<>();
+                    for (View t : all) if (t.getVisibility() == View.VISIBLE) now.add(t);
+                    if (!now.equals(placed)) { // a hidden child would keep its cell
+                        placed.clear();
+                        placed.addAll(now);
+                        g.removeAllViews();
+                        for (View t : now) g.addView(t, cell());
+                        for (int k = now.size(); k < 3; k++) g.addView(new View(ctx), cell()); // one or two tiles keep their usual width
+                    }
+                    r.setVisibility(!now.isEmpty() ? View.VISIBLE : View.GONE);
+                }
+                any |= r.getVisibility() == View.VISIBLE;
             }
             title.setVisibility(any ? View.VISIBLE : View.GONE);
         });
         sectionTitle = null;
         sectionRows.clear();
         tiles = null;
-    }
-
-    private static boolean anyChild(GridLayout g) {
-        for (int k = 0; k < g.getChildCount(); k++) if (g.getChildAt(k).getVisibility() == View.VISIBLE) return true;
-        return false;
     }
 
     void refresh() {
